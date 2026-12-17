@@ -19,7 +19,7 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ isOpen, onClose 
           <div className="flex items-center gap-2">
             <BookOpen className="w-4 h-4 text-amber-400" />
             <span className="font-mono text-xs uppercase tracking-wider font-bold text-neutral-300">
-              OFFICIAL CLASSIC UNO RULES // 108 CARDS
+              CLASSIC UNO RULES · 108 CARDS
             </span>
           </div>
           <button
@@ -39,10 +39,10 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ isOpen, onClose 
           <div className="p-3 bg-neutral-950 border border-neutral-800">
             <h4 className="text-sm font-bold text-amber-400 flex items-center gap-2 mb-1.5 uppercase tracking-wide">
               <Sparkles className="w-4 h-4 text-amber-400" />
-              1. Objective & Scoring
+              1. Objective &amp; Scoring
             </h4>
             <p>
-              Be the first player to empty your hand in each round. Points from all opponents' leftover cards are scored by the round winner and saved permanently to their user account. First to reach <strong>500 points</strong> wins the match (or single-round mode for 1-round matches).
+              Be the first player to empty your hand in each round. Points from opponents' leftover cards are added to the winner's match score and saved to your account. First to reach the target score (500 or 200 pts, or 1 round) wins the match.
             </p>
           </div>
 
@@ -50,18 +50,13 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ isOpen, onClose 
           <div className="p-3 bg-neutral-950 border border-neutral-800">
             <h4 className="text-sm font-bold text-white flex items-center gap-2 mb-1.5 uppercase tracking-wide">
               <span className="px-1.5 py-0.2 bg-red-600 text-white font-black text-xs">2</span>
-              Card Matching & Turn Flow
+              Card Matching &amp; Shortcuts
             </h4>
             <p className="mb-2">
-              Each player receives 7 cards. Match the top card of the Discard pile by:
+              Each player receives 7 cards. Match the top card of the Discard pile by Color, Number/Symbol, or play any Wild card.
             </p>
-            <ul className="list-disc list-inside space-y-1 text-neutral-400 pl-1">
-              <li><strong className="text-white">Color:</strong> Match active color (Red, Blue, Green, Yellow).</li>
-              <li><strong className="text-white">Value / Action:</strong> Match number (0–9), Skip, Reverse, or +2.</li>
-              <li><strong className="text-white">Wild Cards:</strong> Playable on any turn.</li>
-            </ul>
             <div className="mt-2 text-[11px] text-neutral-400 p-2 bg-neutral-900 border border-neutral-800">
-              💡 <strong>Drawing:</strong> If you cannot or choose not to play, draw 1 card. If playable, you may play it immediately or pass turn.
+              <strong>Drawing &amp; Shortcuts:</strong> Press <kbd className="px-1 bg-neutral-800 text-amber-300">D</kbd> or click the Draw Pile to draw 1 card. Press <kbd className="px-1 bg-neutral-800 text-amber-300">U</kbd> to shout UNO! and <kbd className="px-1 bg-neutral-800 text-amber-300">M</kbd> to mute audio.
             </div>
           </div>
 
@@ -73,20 +68,20 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ isOpen, onClose 
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
               <div className="bg-neutral-900 p-2.5 border border-neutral-800">
-                <span className="font-bold text-white block mb-0.5">⊘ SKIP</span>
-                <span className="text-neutral-400">Next player loses turn and is skipped.</span>
+                <span className="font-bold text-white block mb-0.5">SKIP</span>
+                <span className="text-neutral-400">Next player loses their turn.</span>
               </div>
               <div className="bg-neutral-900 p-2.5 border border-neutral-800">
-                <span className="font-bold text-white block mb-0.5">⇄ REVERSE</span>
-                <span className="text-neutral-400">Reverses turn order. In 2-player UNO, acts as Skip!</span>
+                <span className="font-bold text-white block mb-0.5">REVERSE</span>
+                <span className="text-neutral-400">Flips turn direction (acts as Skip in 2-player).</span>
               </div>
               <div className="bg-neutral-900 p-2.5 border border-neutral-800">
                 <span className="font-bold text-white block mb-0.5">+2 DRAW TWO</span>
-                <span className="text-neutral-400">Next player draws 2 cards and is skipped.</span>
+                <span className="text-neutral-400">Next player draws 2 &amp; skips, or stacks another +2 if Stack Rule is enabled.</span>
               </div>
               <div className="bg-neutral-900 p-2.5 border border-neutral-800">
-                <span className="font-bold text-white block mb-0.5">🌈 WILD & WILD +4</span>
-                <span className="text-neutral-400">Choose new color. Wild +4 adds 4 cards to next player.</span>
+                <span className="font-bold text-white block mb-0.5">WILD &amp; WILD +4</span>
+                <span className="text-neutral-400">Choose active color. Wild +4 adds 4 cards to next player.</span>
               </div>
             </div>
           </div>

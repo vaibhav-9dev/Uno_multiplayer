@@ -287,11 +287,14 @@ io.on('connection', (socket: Socket) => {
     const cleanName = typeof data?.name === 'string' && data.name.trim() ? data.name.trim().slice(0, 20) : 'Host';
     const cleanAvatar = typeof data?.avatar === 'string' && data.avatar ? data.avatar.slice(0, 16) : 'fox';
     const rawSettings = data?.settings || {};
+    const rawTimeout = Number(rawSettings.turnTimeoutSec);
     const sanitizedSettings = {
       maxPlayers: Math.min(4, Math.max(2, Number(rawSettings.maxPlayers) || 4)),
       targetScore: Math.min(2000, Math.max(1, Number(rawSettings.targetScore) || 500)),
       isSingleRound: Boolean(rawSettings.isSingleRound),
       isPrivate: Boolean(rawSettings.isPrivate),
+      stackDraw2: Boolean(rawSettings.stackDraw2),
+      turnTimeoutSec: [30, 60, 180].includes(rawTimeout) ? rawTimeout : 180,
     };
 
     const room = roomManager.createRoom(

@@ -16,7 +16,6 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomCode }) => {
   const [micError, setMicError] = useState<string | null>(null);
 
   useEffect(() => {
-    // Subscribe to voice state updates
     const unsubscribe = voiceChatService.subscribe(() => {
       setIsConnected(voiceChatService.getIsConnected());
       setIsMicMuted(voiceChatService.getIsMicMuted());
@@ -25,7 +24,6 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomCode }) => {
       setPeerCount(voiceChatService.getConnectedPeerCount());
     });
 
-    // Auto-attempt voice connection
     let mounted = true;
     const connectVoice = async () => {
       if (!voiceChatService.getIsConnected()) {
@@ -35,7 +33,7 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomCode }) => {
           setIsConnecting(false);
           if (!success) {
             setMicError('Mic muted or permission needed');
-            setTimeout(() => setMicError(null), 6000);
+            setTimeout(() => setMicError(null), 5000);
           }
         }
       }
@@ -63,25 +61,22 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomCode }) => {
   };
 
   return (
-    <div className="flex items-center gap-1.5 bg-neutral-900 border-2 border-neutral-700 px-2 py-1 shadow-[2px_2px_0px_#000]">
-      {/* Status indicator */}
+    <div className="relative flex items-center gap-1.5 bg-neutral-900 border-2 border-neutral-700 px-2 py-1 shadow-[2px_2px_0px_#000]">
       <div className="flex items-center gap-1 px-1.5 py-0.5 bg-neutral-950 border border-neutral-800">
         {isConnected ? (
           <div className="flex items-center gap-1.5">
             <span
               className={`w-2 h-2 border transition-colors ${
                 isLocallySpeaking
-                  ? 'bg-emerald-400 border-white animate-ping'
+                  ? 'bg-emerald-400 border-white'
                   : isMicMuted
                   ? 'bg-neutral-600 border-neutral-700'
                   : 'bg-emerald-500 border-black'
               }`}
             />
-            <span className="font-mono text-[10px] font-bold text-neutral-300 hidden sm:inline flex items-center gap-1">
+            <span className="font-mono text-[10px] font-bold text-neutral-300 hidden sm:inline">
               {isLocallySpeaking ? (
-                <span className="text-emerald-400 flex items-center gap-1">
-                  <Radio className="w-3 h-3 animate-pulse" /> LIVE
-                </span>
+                <span className="text-emerald-400">TALKING</span>
               ) : isMicMuted ? (
                 'MUTED'
               ) : (
@@ -89,7 +84,7 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomCode }) => {
               )}
             </span>
             {peerCount > 0 && (
-              <span className="flex items-center gap-0.5 text-[9px] text-neutral-400 font-mono ml-0.5">
+              <span className="flex items-center gap-0.5 text-[9px] text-neutral-400 font-mono tabular-nums ml-0.5">
                 <Users className="w-2.5 h-2.5 text-neutral-500" />
                 {peerCount + 1}
               </span>
@@ -99,18 +94,17 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomCode }) => {
           <button
             onClick={() => voiceChatService.startVoice(roomCode)}
             className="font-mono text-[10px] font-black uppercase text-amber-400 hover:text-amber-300 flex items-center gap-1 transition"
-            title="Click to enable in-game voice chat"
+            title="Enable in-game voice chat"
           >
             <Radio className="w-3 h-3" />
-            <span>{isConnecting ? 'JOINING...' : 'VOICE CHAT'}</span>
+            <span>{isConnecting ? 'JOINING...' : 'VOICE'}</span>
           </button>
         )}
       </div>
 
-      {/* Mic Mute / Unmute Button */}
       <button
         onClick={handleToggleMic}
-        className={`p-1.5 border-2 transition-all flex items-center gap-1 shadow-[1px_1px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] ${
+        className={`p-1.5 border-2 transition-colors flex items-center gap-1 shadow-[1px_1px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] ${
           !isConnected
             ? 'bg-neutral-950 text-neutral-400 border-neutral-700 hover:text-white'
             : isMicMuted
@@ -121,31 +115,25 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomCode }) => {
         }`}
         title={!isConnected ? 'Connect microphone' : isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
       >
-        {isMicMuted || !isConnected ? (
-          <MicOff className="w-3 h-3" />
-        ) : (
-          <Mic className={`w-3 h-3 ${isLocallySpeaking ? 'animate-bounce' : ''}`} />
-        )}
+        {isMicMuted || !isConnected ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
       </button>
 
-      {/* Deafen Button */}
       {isConnected && (
         <button
           onClick={handleToggleDeafen}
-          className={`p-1.5 border-2 transition-all shadow-[1px_1px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] ${
+          className={`p-1.5 border-2 transition-colors shadow-[1px_1px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] ${
             isDeafened
               ? 'bg-rose-950 text-rose-300 border-rose-700 hover:bg-rose-900'
               : 'bg-neutral-950 hover:bg-neutral-800 text-neutral-300 border-neutral-700 hover:text-white'
           }`}
-          title={isDeafened ? 'Undeafen voice' : 'Deafen voice (mute all players)'}
+          title={isDeafened ? 'Undeafen voice' : 'Deafen voice'}
         >
           {isDeafened ? <VolumeX className="w-3 h-3" /> : <Headphones className="w-3 h-3" />}
         </button>
       )}
 
-      {/* Ephemeral warning tooltip if mic permission denied */}
       {micError && (
-        <div className="absolute top-12 right-4 px-3 py-1.5 bg-rose-950 border-2 border-rose-600 text-white font-mono text-[11px] shadow-[4px_4px_0px_#000] z-50 animate-fadeIn">
+        <div className="absolute top-11 right-0 px-3 py-1.5 bg-rose-950 border-2 border-rose-600 text-white font-mono text-[11px] shadow-[4px_4px_0px_#000] whitespace-nowrap z-50 animate-fadeIn">
           {micError}
         </div>
       )}

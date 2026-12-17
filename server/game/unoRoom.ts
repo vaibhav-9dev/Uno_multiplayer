@@ -9,6 +9,7 @@ import {
   WildChallengeState,
   GameLogEntry,
   RoomSettings,
+  ActionEffectBanner,
 } from '../../src/types/uno.ts';
 import {
   createUnoDeck,
@@ -34,6 +35,8 @@ export class UnoRoom {
 
   public activeChallenge: WildChallengeState | null = null;
   public pendingDrawnCard: { playerId: string; card: Card } | null = null;
+  public pendingDrawPenalty: number = 0;
+  public lastActionEffect: ActionEffectBanner | null = null;
   public unoVulnerablePlayerId: string | null = null; // Player with 1 card who didn't call UNO
 
   public roundWinner: ClientGameState['roundWinner'] = null;
@@ -43,7 +46,7 @@ export class UnoRoom {
   public isPaused: boolean = false;
   public pausedBy: string | null = null;
   public turnStartedAt: number = Date.now();
-  public turnTimeoutMs: number = 180000; // 3 minutes timeout
+  public turnTimeoutMs: number = 180000;
   public logs: GameLogEntry[] = [];
   public lastPlayTimestamp: number = Date.now();
   public createdAt: number = Date.now();
@@ -51,11 +54,33 @@ export class UnoRoom {
   constructor(roomCode: string, hostId: string, settings?: Partial<RoomSettings>) {
     this.roomCode = roomCode;
     this.hostId = hostId;
+    const timeoutSec = [30, 60, 180].includes(Number(settings?.turnTimeoutSec))
+      ? Number(settings?.turnTimeoutSec)
+      : 180;
     this.settings = {
       maxPlayers: settings?.maxPlayers || 4,
       targetScore: settings?.targetScore || 500,
       isSingleRound: settings?.isSingleRound ?? false,
       isPrivate: settings?.isPrivate ?? false,
+      stackDraw2: Boolean(settings?.stackDraw2),
+      turnTimeoutSec: timeoutSec,
+    };
+    this.turnTimeoutMs = timeoutSec * 1000;
+  }
+
+  private setActionEffect(
+    type: ActionEffectBanner['type'],
+    label: string,
+    sublabel?: string,
+    color?: ActiveColor
+  ) {
+    this.lastActionEffect = {
+      id: `${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      type,
+      label,
+      sublabel,
+      color,
+      timestamp: Date.now(),
     };
   }
 
@@ -211,17 +236,27 @@ export class UnoRoom {
       }
     }
 
-    // Check turn duration (3 minutes)
+    // Check turn duration
     const elapsed = Date.now() - this.turnStartedAt;
     if (elapsed >= this.turnTimeoutMs) {
       const current = this.players[this.currentTurnIndex];
       if (connectedPlayers.length <= 1) {
-        this.abortGame(connectedPlayers[0]?.id || '', 'Match aborted: Player inactive for more than 3 minutes.');
-        return { updated: true, aborted: true, reason: 'Player inactive for more than 3 minutes.' };
+        this.abortGame(connectedPlayers[0]?.id || '', 'Match aborted: Player inactive past turn clock.');
+        return { updated: true, aborted: true, reason: 'Player inactive past turn clock.' };
       }
 
-      this.addLog('timeout', `⏰ ${current?.name}'s turn timed out (3 min inactivity). Auto-drawn card & turn passed.`);
-      const drawn = this.drawCardsFromPile(1);
+      const drawCount = this.pendingDrawPenalty > 0 ? this.pendingDrawPenalty : 1;
+      const wasStack = this.pendingDrawPenalty > 0;
+      this.pendingDrawPenalty = 0;
+
+      this.addLog(
+        'timeout',
+        `⏰ ${current?.name}'s turn timed out. Auto-drew ${drawCount} card${drawCount > 1 ? 's' : ''} & passed.`
+      );
+      if (wasStack) {
+        this.setActionEffect('draw2', `+${drawCount} PENALTY`, `${current?.name} timed out`);
+      }
+      const drawn = this.drawCardsFromPile(drawCount);
       if (current) {
         current.hand.push(...drawn);
         current.cardCount = current.hand.length;
@@ -253,6 +288,8 @@ export class UnoRoom {
     }
     this.activeChallenge = null;
     this.pendingDrawnCard = null;
+    this.pendingDrawPenalty = 0;
+    this.lastActionEffect = null;
     this.unoVulnerablePlayerId = null;
     this.turnDirection = 1;
     this.isPaused = false;
@@ -381,8 +418,14 @@ export class UnoRoom {
     const card = player.hand[cardIndex];
     const topDiscard = this.discardPile[this.discardPile.length - 1];
 
-    if (!isCardPlayable(card, topDiscard, this.activeColor)) {
-      return { success: false, message: 'This card cannot be played on the current discard' };
+    if (!isCardPlayable(card, topDiscard, this.activeColor, this.pendingDrawPenalty)) {
+      return {
+        success: false,
+        message:
+          this.pendingDrawPenalty > 0
+            ? `Must stack a +2 card or draw +${this.pendingDrawPenalty} cards`
+            : 'This card cannot be played on the current discard',
+      };
     }
 
     if (card.color === 'wild' && !chosenColor) {
@@ -440,10 +483,12 @@ export class UnoRoom {
       // Official rule: If last card was Draw Two or Wild Draw 4, next player still draws before scoring!
       if (card.value === 'draw2') {
         const nextPlayer = this.getNextPlayer();
-        const penalty = this.drawCardsFromPile(2);
+        const totalDraw = (this.pendingDrawPenalty > 0 ? this.pendingDrawPenalty : 0) + 2;
+        this.pendingDrawPenalty = 0;
+        const penalty = this.drawCardsFromPile(totalDraw);
         nextPlayer.hand.push(...penalty);
         nextPlayer.cardCount = nextPlayer.hand.length;
-        this.addLog('play', `${nextPlayer.name} drew 2 cards from ${player.name}'s final Draw Two.`);
+        this.addLog('play', `${nextPlayer.name} drew ${totalDraw} cards from ${player.name}'s final Draw Two.`);
       } else if (card.value === 'wild4') {
         const nextPlayer = this.getNextPlayer();
         const penalty = this.drawCardsFromPile(4);
@@ -459,25 +504,50 @@ export class UnoRoom {
     if (card.value === 'skip') {
       const skippedPlayer = this.getNextPlayer();
       this.addLog('play', `${skippedPlayer.name} was skipped!`);
+      this.setActionEffect('skip', 'SKIPPED!', `${skippedPlayer.name} loses turn`, this.activeColor);
       this.advanceTurn(2);
     } else if (card.value === 'reverse') {
       if (this.players.length === 2) {
         // In 2-player UNO, Reverse card acts as a Skip!
         const skippedPlayer = this.getNextPlayer();
         this.addLog('play', `Reverse played! In 2-player UNO, ${skippedPlayer.name} is skipped!`);
+        this.setActionEffect('reverse', 'REVERSE SKIP!', `${skippedPlayer.name} skipped`, this.activeColor);
         this.advanceTurn(2);
       } else {
         this.turnDirection = (this.turnDirection === 1 ? -1 : 1) as TurnDirection;
         this.addLog('play', `Turn direction reversed to ${this.turnDirection === 1 ? 'Clockwise' : 'Counter-Clockwise'}!`);
+        this.setActionEffect(
+          'reverse',
+          'REVERSED!',
+          this.turnDirection === 1 ? 'Now Clockwise' : 'Now Counter-Clockwise',
+          this.activeColor
+        );
         this.advanceTurn(1);
       }
     } else if (card.value === 'draw2') {
-      const targetPlayer = this.getNextPlayer();
-      const drawn = this.drawCardsFromPile(2);
-      targetPlayer.hand.push(...drawn);
-      targetPlayer.cardCount = targetPlayer.hand.length;
-      this.addLog('play', `${targetPlayer.name} drew 2 cards and was skipped!`);
-      this.advanceTurn(2);
+      if (this.settings.stackDraw2) {
+        this.pendingDrawPenalty += 2;
+        const nextTarget = this.getNextPlayer();
+        this.addLog(
+          'play',
+          `${player.name} stacked +2! Penalty is now +${this.pendingDrawPenalty} on ${nextTarget.name}.`
+        );
+        this.setActionEffect(
+          'stack',
+          `+${this.pendingDrawPenalty} STACK!`,
+          `${nextTarget.name} must stack +2 or draw`,
+          this.activeColor
+        );
+        this.advanceTurn(1);
+      } else {
+        const targetPlayer = this.getNextPlayer();
+        const drawn = this.drawCardsFromPile(2);
+        targetPlayer.hand.push(...drawn);
+        targetPlayer.cardCount = targetPlayer.hand.length;
+        this.addLog('play', `${targetPlayer.name} drew 2 cards and was skipped!`);
+        this.setActionEffect('draw2', '+2 DRAW!', `${targetPlayer.name} drew 2 & skipped`, this.activeColor);
+        this.advanceTurn(2);
+      }
     } else if (card.value === 'wild4') {
       // Next player gets the option to challenge!
       const targetPlayer = this.getNextPlayer();
@@ -492,9 +562,13 @@ export class UnoRoom {
         offenderHadMatchingColor: hadMatchingColor,
       };
       this.addLog('challenge', `${player.name} played Wild Draw Four! ${targetPlayer.name} may Challenge or Accept.`);
+      this.setActionEffect('wild4', 'WILD +4!', `${chosenColor!.toUpperCase()} chosen`, chosenColor);
       // Turn does NOT advance yet; target player must resolve challenge
+    } else if (card.value === 'wild') {
+      this.setActionEffect('wild', 'WILD COLOR!', `Switched to ${chosenColor!.toUpperCase()}`, chosenColor);
+      this.advanceTurn(1);
     } else {
-      // Normal card or standard Wild
+      // Normal number card
       this.advanceTurn(1);
     }
 
@@ -511,6 +585,25 @@ export class UnoRoom {
 
     if (this.pendingDrawnCard && this.pendingDrawnCard.playerId === playerId) {
       return { success: false, message: 'Already drew a card this turn' };
+    }
+
+    // If accepting a stacked +2 penalty, draw the entire penalty and end turn
+    if (this.pendingDrawPenalty > 0) {
+      const count = this.pendingDrawPenalty;
+      this.pendingDrawPenalty = 0;
+      const drawn = this.drawCardsFromPile(count);
+      player.hand.push(...drawn);
+      player.cardCount = player.hand.length;
+      if (this.unoVulnerablePlayerId && this.unoVulnerablePlayerId !== player.id) {
+        this.unoVulnerablePlayerId = null;
+      }
+      this.addLog('draw', `${player.name} drew ${drawn.length} stacked penalty cards!`, {
+        playerId: player.id,
+        playerName: player.name,
+      });
+      this.setActionEffect('draw2', `+${drawn.length} DRAWN`, `${player.name} took the stack`, this.activeColor);
+      this.advanceTurn(1);
+      return { success: true, canPlay: false };
     }
 
     // Draw 1 card
@@ -531,7 +624,7 @@ export class UnoRoom {
     this.addLog('draw', `${player.name} drew a card.`, { playerId: player.id, playerName: player.name });
 
     const topDiscard = this.discardPile[this.discardPile.length - 1];
-    const canPlay = isCardPlayable(card, topDiscard, this.activeColor);
+    const canPlay = isCardPlayable(card, topDiscard, this.activeColor, 0);
 
     if (canPlay) {
       // Player has the choice to play it or pass!
@@ -630,6 +723,7 @@ export class UnoRoom {
     }
 
     this.addLog('uno', `${player.name} SHOUTED "UNO!" 🔥`, { playerId: player.id, playerName: player.name });
+    this.setActionEffect('uno', 'UNO!', `${player.name} has 1 card left`);
     return { success: true };
   }
 
@@ -658,6 +752,7 @@ export class UnoRoom {
       playerId: catcher.id,
       playerName: catcher.name,
     });
+    this.setActionEffect('catch_uno', 'CAUGHT!', `${offender.name} draws +2 penalty`);
 
     return { success: true };
   }
@@ -783,6 +878,8 @@ export class UnoRoom {
       discardPileCount: this.discardPile.length,
       activeChallenge: this.activeChallenge,
       pendingDrawnCard: this.pendingDrawnCard && this.pendingDrawnCard.playerId === playerId ? this.pendingDrawnCard.card : null,
+      pendingDrawPenalty: this.pendingDrawPenalty,
+      lastActionEffect: this.lastActionEffect,
       lastPlayTimestamp: this.lastPlayTimestamp,
       canCallUno: !!(player && player.hand.length <= 2 && !player.calledUno),
       canCatchUnoTarget,

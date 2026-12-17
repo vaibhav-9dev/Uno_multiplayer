@@ -13,6 +13,8 @@ export type CardValue =
   | 'wild'
   | 'wild4';
 
+export type TableTheme = 'emerald' | 'carbon' | 'crimson' | 'navy';
+
 export interface Card {
   id: string; // Unique card identifier (e.g. 'red_7_1', 'wild4_3')
   color: CardColor;
@@ -66,6 +68,15 @@ export interface WildChallengeState {
   offenderHadMatchingColor: boolean; // Server-computed ground truth
 }
 
+export interface ActionEffectBanner {
+  id: string;
+  type: 'skip' | 'reverse' | 'draw2' | 'wild' | 'wild4' | 'stack' | 'uno' | 'catch_uno';
+  label: string;
+  sublabel?: string;
+  color?: ActiveColor;
+  timestamp: number;
+}
+
 export interface GameLogEntry {
   id: string;
   timestamp: number;
@@ -82,6 +93,8 @@ export interface RoomSettings {
   targetScore: number; // 500 for standard match, or 1 for single round
   isSingleRound: boolean;
   isPrivate: boolean;
+  stackDraw2?: boolean; // Optional house rule: Stack +2 cards
+  turnTimeoutSec?: number; // Configurable turn timer (30, 60, 180)
 }
 
 export interface PublicRoomSummary {
@@ -92,6 +105,8 @@ export interface PublicRoomSummary {
   status: GameStatus;
   targetScore: number;
   isSingleRound: boolean;
+  stackDraw2?: boolean;
+  turnTimeoutSec?: number;
 }
 
 export interface ClientGameState {
@@ -112,8 +127,10 @@ export interface ClientGameState {
   // Interaction state
   activeChallenge: WildChallengeState | null;
   pendingDrawnCard: Card | null; // If player drew a playable card and has option to play or pass
+  pendingDrawPenalty: number; // Active +2 stack penalty waiting to be stacked or drawn
+  lastActionEffect: ActionEffectBanner | null;
   lastPlayTimestamp: number;
-  canCallUno: boolean; // True if local player has 1 card and hasn't called UNO
+  canCallUno: boolean; // True if local player has <= 2 cards and hasn't called UNO
   canCatchUnoTarget: { targetPlayerId: string; targetPlayerName: string } | null;
   roundWinner: {
     playerId: string;

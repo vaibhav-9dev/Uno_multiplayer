@@ -93,7 +93,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, currentUs
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 bg-amber-400 border border-neutral-700" />
             <span className="font-mono text-xs uppercase tracking-wider font-bold text-neutral-300">
-              {currentUser ? 'ACCOUNT // PROFILE & CAREER' : 'AUTHENTICATION // LOGIN'}
+              {currentUser ? 'PLAYER PROFILE & STATS' : 'PLAYER SIGN IN'}
             </span>
           </div>
           <button

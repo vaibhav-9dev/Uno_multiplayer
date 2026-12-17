@@ -90,7 +90,16 @@ export function shuffleCards(cards: Card[]): Card[] {
  * - A Wild Draw Four card can technically be physically played on a turn,
  *   though official rules make it challengeable if the player held a card matching activeColor.
  */
-export function isCardPlayable(card: Card, topDiscard: Card, activeColor: ActiveColor): boolean {
+export function isCardPlayable(
+  card: Card,
+  topDiscard: Card,
+  activeColor: ActiveColor,
+  pendingDrawPenalty: number = 0
+): boolean {
+  if (pendingDrawPenalty > 0) {
+    return card.value === 'draw2';
+  }
+
   if (card.color === 'wild') {
     return true; // Wild and Wild Draw Four can always be placed down
   }

@@ -1,25 +1,37 @@
 @import "tailwindcss";
 
 :root {
-  font-family: 'Space Grotesk', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  letter-spacing: -0.018em;
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: 'Barlow Condensed', 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-ui: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 body {
   margin: 0;
   padding: 0;
-  background-color: #0a0a0a;
-  color: #f5f5f5;
-  font-family: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+  background-color: #09090b;
+  color: #f4f4f5;
+  font-family: var(--font-ui);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-code, kbd, samp, pre, .font-mono {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: 0.02em;
 }
 
-/* Sharp Architectural / Non-AI Manual Engineered Design System */
+code, kbd, samp, pre, .font-mono {
+  font-family: var(--font-mono) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Sharp Architectural / Manual Engineered Design System */
 .sharp-border {
   border-radius: 0px !important;
   border-width: 2px !important;
@@ -38,16 +50,8 @@ code, kbd, samp, pre, .font-mono {
   box-shadow: 2px 2px 0px 0px rgba(0, 0, 0, 1) !important;
 }
 
-.sharp-shadow-amber {
-  box-shadow: 4px 4px 0px 0px #d97706 !important;
-}
-
-.sharp-shadow-emerald {
-  box-shadow: 4px 4px 0px 0px #059669 !important;
-}
-
 .sharp-btn-press {
-  transition: transform 0.1s ease-out, box-shadow 0.1s ease-out;
+  transition: transform 0.12s ease-out, box-shadow 0.12s ease-out;
 }
 
 .sharp-btn-press:hover {
@@ -59,7 +63,115 @@ code, kbd, samp, pre, .font-mono {
   box-shadow: 1px 1px 0px 0px rgba(0, 0, 0, 1) !important;
 }
 
+/* Architectural Table Felt Patterns (Sharp subtle grid weave, zero AI blur) */
+.felt-emerald {
+  background-color: #0b261b;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.felt-carbon {
+  background-color: #09090b;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.felt-crimson {
+  background-color: #24090f;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.felt-navy {
+  background-color: #091529;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
 /* Card perspective container */
 .hand-fan-container {
   perspective: 1200px;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Compositor-only snappy motion keyframes (<= 250ms) */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes cardSnap {
+  from {
+    opacity: 0.7;
+    transform: scale(0.92) translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes impactStamp {
+  0% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+  25% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  85% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.animate-fadeIn {
+  animation: fadeIn 0.16s ease-out both;
+}
+
+.animate-cardSnap {
+  animation: cardSnap 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.animate-impactStamp {
+  animation: impactStamp 1.8s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fadeIn,
+  .animate-cardSnap,
+  .animate-impactStamp,
+  .animate-spin,
+  .animate-bounce,
+  .animate-pulse,
+  .animate-ping {
+    animation: none !important;
+    transition: none !important;
+  }
 }

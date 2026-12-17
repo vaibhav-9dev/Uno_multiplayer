@@ -146,6 +146,8 @@ export class RoomManager {
           status: room.status,
           targetScore: room.settings.targetScore,
           isSingleRound: room.settings.isSingleRound,
+          stackDraw2: room.settings.stackDraw2,
+          turnTimeoutSec: room.settings.turnTimeoutSec,
         });
       }
     }

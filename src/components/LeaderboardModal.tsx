@@ -41,7 +41,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
           <div className="flex items-center gap-2">
             <Trophy className="w-4 h-4 text-amber-400" />
             <span className="font-mono text-xs uppercase tracking-wider font-bold text-neutral-200">
-              LEADERBOARD // GLOBAL CAREER SCORES
+              GLOBAL CAREER RANKINGS
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -64,8 +64,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
 
         {/* Subheader info */}
         <div className="px-5 py-3 bg-neutral-950/60 border-b border-neutral-800 text-[11px] font-mono text-neutral-400 shrink-0 flex items-center justify-between">
-          <span>Points accumulate after every finished round and match.</span>
-          <span className="text-amber-400 font-bold">100% REAL PLAYERS</span>
+          <span>Points accumulate after every round &amp; match.</span>
+          <span className="text-amber-400 font-bold">VERIFIED ACCOUNTS</span>
         </div>
 
         {/* Table list */}

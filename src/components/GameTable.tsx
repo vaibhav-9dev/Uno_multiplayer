@@ -1,5 +1,13 @@
-import React, { useState, useEffect } from 'react';
-import { ClientGameState, Card, ActiveColor } from '../types/uno.ts';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  ClientGameState,
+  Card,
+  ActiveColor,
+  CardColor,
+  CardValue,
+  TableTheme,
+  ActionEffectBanner,
+} from '../types/uno.ts';
 import { socketClient } from '../services/socket.ts';
 import { soundService } from '../services/sound.ts';
 import { CardView } from './CardView.tsx';
@@ -32,6 +40,10 @@ import {
   FastForward,
   Home,
   Send,
+  ArrowUpDown,
+  Palette,
+  Layers,
+  Zap,
 } from 'lucide-react';
 
 interface GameTableProps {
@@ -39,11 +51,20 @@ interface GameTableProps {
   onLeaveRoom: () => void;
 }
 
+interface ChatEntry {
+  id: string;
+  playerName: string;
+  avatar: string;
+  message?: string;
+  emote?: string;
+  timestamp: number;
+}
+
 const COLOR_BORDER_MAP: Record<ActiveColor, string> = {
-  red: 'border-red-500 shadow-[0_0_15px_rgba(239,68,68,0.5)]',
-  blue: 'border-blue-500 shadow-[0_0_15px_rgba(59,130,246,0.5)]',
-  green: 'border-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.5)]',
-  yellow: 'border-amber-400 shadow-[0_0_15px_rgba(251,191,36,0.5)]',
+  red: 'border-red-500',
+  blue: 'border-blue-500',
+  green: 'border-emerald-500',
+  yellow: 'border-amber-400',
 };
 
 const COLOR_BG_MAP: Record<ActiveColor, string> = {
@@ -53,27 +74,110 @@ const COLOR_BG_MAP: Record<ActiveColor, string> = {
   yellow: 'bg-amber-400 text-black',
 };
 
+const THEME_CONFIG: Record<TableTheme, { label: string; className: string; swatch: string }> = {
+  emerald: { label: 'EMERALD FELT', className: 'felt-emerald', swatch: 'bg-emerald-700' },
+  carbon: { label: 'CARBON', className: 'felt-carbon', swatch: 'bg-neutral-800' },
+  crimson: { label: 'CRIMSON', className: 'felt-crimson', swatch: 'bg-rose-900' },
+  navy: { label: 'NAVY FELT', className: 'felt-navy', swatch: 'bg-blue-900' },
+};
+
+const THEME_ORDER: TableTheme[] = ['emerald', 'carbon', 'crimson', 'navy'];
+
+const COLOR_SORT_ORDER: Record<CardColor, number> = {
+  red: 0,
+  blue: 1,
+  green: 2,
+  yellow: 3,
+  wild: 4,
+};
+
+const VALUE_SORT_ORDER: Record<CardValue, number> = {
+  '0': 0,
+  '1': 1,
+  '2': 2,
+  '3': 3,
+  '4': 4,
+  '5': 5,
+  '6': 6,
+  '7': 7,
+  '8': 8,
+  '9': 9,
+  skip: 10,
+  reverse: 11,
+  draw2: 12,
+  wild: 13,
+  wild4: 14,
+};
+
 export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) => {
   const [isMuted, setIsMuted] = useState(soundService.getMuted());
   const [showHowToPlay, setShowHowToPlay] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [pendingWildCard, setPendingWildCard] = useState<Card | null>(null);
-  const [showLogs, setShowLogs] = useState(false);
+  const [showDrawer, setShowDrawer] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<'chat' | 'events'>('chat');
+  const [chatHistory, setChatHistory] = useState<ChatEntry[]>([]);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [showAbortConfirm, setShowAbortConfirm] = useState(false);
   const [unoAlertText, setUnoAlertText] = useState<string | null>(null);
   const [recentChatReaction, setRecentChatReaction] = useState<{ name: string; text: string } | null>(null);
   const [chatInputText, setChatInputText] = useState('');
   const [dropSeconds, setDropSeconds] = useState(0);
   const [turnSecondsRemaining, setTurnSecondsRemaining] = useState(180);
+  const [sortHand, setSortHand] = useState<boolean>(() => localStorage.getItem('uno_sort_hand') !== 'false');
+  const [tableTheme, setTableTheme] = useState<TableTheme>(() => {
+    const saved = localStorage.getItem('uno_table_theme') as TableTheme | null;
+    return saved && THEME_CONFIG[saved] ? saved : 'emerald';
+  });
+  const [visibleEffect, setVisibleEffect] = useState<ActionEffectBanner | null>(null);
 
   const isMyTurn = gameState.activePlayerId === gameState.myPlayerId;
   const isHost = gameState.hostId === gameState.myPlayerId;
   const me = gameState.players.find((p) => p.id === gameState.myPlayerId);
+  const pendingPenalty = gameState.pendingDrawPenalty || 0;
 
-  // Filter out self to get opponents list
   const opponents = gameState.players
     .map((p, idx) => ({ player: p, originalIndex: idx }))
     .filter((item) => item.player.id !== gameState.myPlayerId);
+
+  // Sorted or deal-order hand
+  const displayedHand = useMemo(() => {
+    if (!sortHand) return gameState.myHand;
+    return [...gameState.myHand].sort((a, b) => {
+      const colorDiff = COLOR_SORT_ORDER[a.color] - COLOR_SORT_ORDER[b.color];
+      if (colorDiff !== 0) return colorDiff;
+      return VALUE_SORT_ORDER[a.value] - VALUE_SORT_ORDER[b.value];
+    });
+  }, [gameState.myHand, sortHand]);
+
+  // Helper to check if a card is playable
+  const checkCardPlayable = (card: Card): boolean => {
+    if (!isMyTurn || gameState.isPaused || gameState.activeChallenge) return false;
+    if (!gameState.topDiscard || !gameState.activeColor) return false;
+    if (pendingPenalty > 0) {
+      return card.value === 'draw2';
+    }
+    return (
+      card.color === 'wild' ||
+      card.color === gameState.activeColor ||
+      card.value === gameState.topDiscard.value
+    );
+  };
+
+  const playableCount = useMemo(() => {
+    if (!isMyTurn || gameState.isPaused) return 0;
+    return displayedHand.filter((c) => checkCardPlayable(c)).length;
+  }, [displayedHand, isMyTurn, gameState.isPaused, gameState.topDiscard, gameState.activeColor, pendingPenalty, gameState.activeChallenge]);
+
+  // Display center action stamp cleanly for 2 seconds whenever a new action happens
+  useEffect(() => {
+    if (!gameState.lastActionEffect) return;
+    setVisibleEffect(gameState.lastActionEffect);
+    const timer = setTimeout(() => {
+      setVisibleEffect((current) => (current?.id === gameState.lastActionEffect?.id ? null : current));
+    }, 1850);
+    return () => clearTimeout(timer);
+  }, [gameState.lastActionEffect?.id]);
 
   // Timer for disconnected player
   useEffect(() => {
@@ -88,7 +192,7 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
     return () => clearInterval(interval);
   }, [gameState.disconnectedPlayer]);
 
-  // Turn timer countdown (3 minutes timeout)
+  // Turn timer countdown
   useEffect(() => {
     if (gameState.status !== 'in_progress' || gameState.isPaused) return;
 
@@ -103,7 +207,45 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
     return () => clearInterval(interval);
   }, [gameState.status, gameState.isPaused, gameState.turnStartedAt, gameState.turnTimeoutMs, gameState.activePlayerId]);
 
-  // Copy room code or direct link
+  // Keyboard shortcuts (D = Draw, U = UNO!, M = Mute)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const key = e.key.toLowerCase();
+      if (key === 'd' && gameState.status === 'in_progress' && isMyTurn && !gameState.isPaused && !gameState.activeChallenge) {
+        e.preventDefault();
+        socketClient.drawCard();
+      } else if (key === 'u' && gameState.status === 'in_progress' && me && me.cardCount <= 2) {
+        e.preventDefault();
+        soundService.play('click');
+        socketClient.callUno();
+      } else if (key === 'm') {
+        e.preventDefault();
+        setIsMuted(soundService.toggleMute());
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [gameState.status, isMyTurn, gameState.isPaused, gameState.activeChallenge, me]);
+
+  const handleCycleTheme = () => {
+    soundService.play('click');
+    const idx = THEME_ORDER.indexOf(tableTheme);
+    const next = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
+    setTableTheme(next);
+    localStorage.setItem('uno_table_theme', next);
+  };
+
+  const handleToggleSort = () => {
+    soundService.play('click');
+    const next = !sortHand;
+    setSortHand(next);
+    localStorage.setItem('uno_sort_hand', String(next));
+  };
+
   const handleCopyRoom = () => {
     soundService.play('click');
     const shareUrl = `${window.location.origin}?room=${gameState.roomCode}`;
@@ -112,25 +254,36 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
-  // Toggle sound
   const handleToggleMute = () => {
     const muted = soundService.toggleMute();
     setIsMuted(muted);
   };
 
-  // Listen for real-time UNO alerts and emotes
+  // Real-time UNO alerts & chat stream
   useEffect(() => {
     const socket = socketClient.socket;
     const handleUnoAlert = (data: { playerName: string }) => {
-      setUnoAlertText(`${data.playerName.toUpperCase()} SHOUTED UNO! 🔥`);
-      setTimeout(() => setUnoAlertText(null), 3500);
+      setUnoAlertText(`${data.playerName.toUpperCase()} SHOUTED UNO!`);
+      setTimeout(() => setUnoAlertText(null), 3200);
     };
 
-    const handleChat = (data: { playerName: string; message?: string; emote?: string }) => {
+    const handleChat = (data: { playerName: string; avatar?: string; message?: string; emote?: string; timestamp?: number }) => {
       const text = data.emote || data.message || '';
       if (text) {
         setRecentChatReaction({ name: data.playerName, text });
-        setTimeout(() => setRecentChatReaction(null), 3500);
+        setTimeout(() => setRecentChatReaction(null), 3200);
+        setChatHistory((prev) => [
+          ...prev.slice(-49),
+          {
+            id: `${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+            playerName: data.playerName,
+            avatar: data.avatar || 'fox',
+            message: data.message,
+            emote: data.emote,
+            timestamp: data.timestamp || Date.now(),
+          },
+        ]);
+        setUnreadChatCount((c) => (showDrawer && drawerTab === 'chat' ? 0 : c + 1));
       }
     };
 
@@ -141,13 +294,10 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
       socket.off('game:uno-alert', handleUnoAlert);
       socket.off('game:chat-message', handleChat);
     };
-  }, []);
+  }, [showDrawer, drawerTab]);
 
-  // Play card handler
   const handleCardClick = (card: Card) => {
-    if (!isMyTurn || gameState.isPaused) return;
-    if (gameState.activeChallenge) return;
-
+    if (!isMyTurn || gameState.isPaused || gameState.activeChallenge) return;
     if (card.color === 'wild') {
       soundService.play('click');
       setPendingWildCard(card);
@@ -162,27 +312,27 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
     setPendingWildCard(null);
   };
 
-  // Draw card handler
   const handleDrawCard = () => {
-    if (!isMyTurn || gameState.isPaused) return;
-    if (gameState.activeChallenge) return;
+    if (!isMyTurn || gameState.isPaused || gameState.activeChallenge) return;
     socketClient.drawCard();
   };
 
-  // Send quick reaction
   const handleSendEmote = (emote: string) => {
     soundService.play('click');
     socketClient.sendChat(undefined, emote);
   };
 
-  // Abort match confirmation
+  const handleSendQuickPhrase = (phrase: string) => {
+    soundService.play('click');
+    socketClient.sendChat(phrase);
+  };
+
   const handleConfirmAbort = () => {
     setShowAbortConfirm(false);
     soundService.play('click');
     socketClient.abortMatch('Match was aborted by player request.');
   };
 
-  // Layout opponents based on count
   const renderOpponents = () => {
     if (opponents.length === 1) {
       return (
@@ -199,7 +349,7 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
 
     if (opponents.length === 2) {
       return (
-        <div className="flex justify-between items-center w-full px-4 md:px-12">
+        <div className="flex justify-between items-center w-full px-3 md:px-12">
           <OpponentSeat
             player={opponents[0].player}
             isActiveTurn={gameState.activePlayerId === opponents[0].player.id}
@@ -244,64 +394,80 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
     return null;
   };
 
+  const activeTheme = THEME_CONFIG[tableTheme];
+
   return (
-    <div className="relative min-h-screen w-full bg-neutral-950 text-white flex flex-col justify-between overflow-x-hidden select-none">
-      {/* Top Header Bar (Sharp Box) */}
-      <header className="relative z-20 flex items-center justify-between px-3 md:px-6 py-2.5 bg-neutral-950 border-b-2 border-neutral-800 shadow-[0_2px_0px_#000]">
-        {/* Left: Room Code & Link */}
+    <div className={`relative min-h-screen w-full ${activeTheme.className} text-white flex flex-col justify-between overflow-x-hidden select-none`}>
+      {/* Top Architectural Header */}
+      <header className="relative z-20 flex items-center justify-between px-3 md:px-6 py-2.5 bg-neutral-950/95 border-b-2 border-neutral-800 shadow-[0_2px_0px_#000]">
+        {/* Left: Room Code & Rules Summary */}
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-neutral-900 border-2 border-neutral-700 shadow-[2px_2px_0px_#000]">
-            <span className="font-mono text-xs text-neutral-400 font-bold uppercase">ROOM:</span>
-            <span className="font-mono text-sm font-black text-amber-400 tracking-wider">
+          <div className="flex items-center gap-1.5 px-2.5 py-1 bg-neutral-900 border-2 border-neutral-700 shadow-[2px_2px_0px_#000]">
+            <span className="font-mono text-[11px] text-neutral-400 font-bold uppercase">ROOM</span>
+            <span className="font-mono text-sm font-black text-amber-400 tracking-wider tabular-nums">
               {gameState.roomCode}
             </span>
             <button
               onClick={handleCopyRoom}
-              className="p-1 text-neutral-400 hover:text-white transition"
-              title="Copy Room Link"
+              className="p-0.5 text-neutral-400 hover:text-white transition"
+              title="Copy Invite Link"
             >
               {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
             </button>
           </div>
 
-          <div className="hidden sm:flex items-center gap-2 font-mono text-xs text-neutral-400">
-            <span className="px-2.5 py-1 bg-neutral-900 border border-neutral-800">
-              {gameState.settings.isSingleRound ? 'SINGLE ROUND' : `TARGET: ${gameState.settings.targetScore} PTS`}
-            </span>
+          <div className="hidden lg:flex items-center gap-2 font-mono text-[11px] text-neutral-400 tabular-nums">
+            <span>{gameState.settings.isSingleRound ? '1 ROUND' : `${gameState.settings.targetScore} PTS`}</span>
+            {gameState.settings.stackDraw2 && (
+              <>
+                <span>·</span>
+                <span className="text-amber-400 font-bold">STACK +2</span>
+              </>
+            )}
+            <span>·</span>
+            <span>{gameState.settings.turnTimeoutSec || 180}S CLOCK</span>
           </div>
         </div>
 
-        {/* Center: Turn Direction Indicator (Sharp Plaque) */}
+        {/* Center: Turn Direction Plaque */}
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1.5 px-3 py-1 bg-neutral-900 border-2 border-neutral-700 font-mono text-xs font-bold text-neutral-200 shadow-[2px_2px_0px_#000]">
             {gameState.turnDirection === 1 ? (
               <>
-                <RotateCw className="w-3.5 h-3.5 text-amber-400 animate-spin" style={{ animationDuration: '6s' }} />
+                <RotateCw className="w-3.5 h-3.5 text-amber-400" />
                 <span className="hidden md:inline uppercase">CLOCKWISE</span>
               </>
             ) : (
               <>
-                <RotateCcw className="w-3.5 h-3.5 text-blue-400 animate-spin" style={{ animationDuration: '6s' }} />
-                <span className="hidden md:inline uppercase">COUNTER-CLOCKWISE</span>
+                <RotateCcw className="w-3.5 h-3.5 text-blue-400" />
+                <span className="hidden md:inline uppercase">COUNTER-CW</span>
               </>
             )}
           </div>
         </div>
 
-        {/* Right: Voice Chat, Sound, Pause/Resume, Rules, Abort, Leave */}
+        {/* Right Controls */}
         <div className="flex items-center gap-1.5 md:gap-2">
-          {/* Live Voice Chat Bar */}
           <VoiceChatBar roomCode={gameState.roomCode} />
+
+          {/* Table Felt Switcher */}
+          <button
+            onClick={handleCycleTheme}
+            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 bg-neutral-900 hover:bg-neutral-800 border-2 border-neutral-700 text-neutral-300 hover:text-white font-mono text-[10px] font-bold uppercase shadow-[2px_2px_0px_#000] transition"
+            title={`Table Theme: ${activeTheme.label} (click to switch)`}
+          >
+            <span className={`w-2.5 h-2.5 border border-white/70 ${activeTheme.swatch}`} />
+            <Palette className="w-3.5 h-3.5 text-neutral-400" />
+          </button>
 
           <button
             onClick={handleToggleMute}
             className="p-2 bg-neutral-900 hover:bg-neutral-800 border-2 border-neutral-700 text-neutral-300 hover:text-white shadow-[2px_2px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] transition"
-            title={isMuted ? 'Unmute Sound Effects' : 'Mute Sound Effects'}
+            title={isMuted ? 'Unmute Sound Effects (M)' : 'Mute Sound Effects (M)'}
           >
             {isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
           </button>
 
-          {/* Pause / Resume Button */}
           {gameState.status === 'in_progress' && (
             <button
               onClick={() => {
@@ -314,7 +480,7 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
               }}
               className={`px-2.5 py-1.5 border-2 font-mono text-xs font-bold uppercase transition flex items-center gap-1 shadow-[2px_2px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] ${
                 gameState.isPaused
-                  ? 'bg-emerald-500 hover:bg-emerald-400 text-black border-black animate-pulse'
+                  ? 'bg-emerald-500 hover:bg-emerald-400 text-black border-black'
                   : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-700 text-neutral-300 hover:text-white'
               }`}
               title={gameState.isPaused ? 'Resume Match' : 'Pause Match'}
@@ -344,7 +510,6 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
             <HelpCircle className="w-4 h-4 text-amber-400" />
           </button>
 
-          {/* Abort Match Button */}
           {(gameState.status === 'in_progress' || gameState.status === 'round_over') && (
             <button
               onClick={() => {
@@ -372,13 +537,39 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
         </div>
       </header>
 
-      {/* Disconnected Player Alert Banner (Sharp Box) */}
+      {/* Score Race Progress Strip (Multi-Round Active Matches) */}
+      {gameState.status === 'in_progress' && !gameState.settings.isSingleRound && (
+        <div className="relative z-10 w-full bg-neutral-950/85 border-b border-neutral-800/90 px-3 md:px-6 py-1.5 flex items-center justify-center gap-4 overflow-x-auto no-scrollbar">
+          {gameState.players.map((p) => {
+            const pct = Math.min(100, Math.round((p.totalScore / gameState.settings.targetScore) * 100));
+            const isActive = p.id === gameState.activePlayerId;
+            return (
+              <div key={p.id} className="flex items-center gap-2 min-w-[110px] max-w-[170px] shrink-0">
+                <span className={`font-mono text-[10px] font-bold truncate ${isActive ? 'text-amber-400' : 'text-neutral-300'}`}>
+                  {p.name}
+                </span>
+                <div className="flex-1 h-1.5 bg-neutral-800 border border-neutral-700 overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-300 ${isActive ? 'bg-amber-400' : 'bg-emerald-500'}`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                <span className="font-mono text-[10px] font-bold text-neutral-400 tabular-nums">
+                  {p.totalScore}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Disconnected Player Alert Banner */}
       {gameState.disconnectedPlayer && gameState.status === 'in_progress' && (
         <div className="relative z-30 w-full bg-amber-400 text-black px-4 py-2 border-b-2 border-black font-mono font-bold text-xs md:text-sm shadow-[0_3px_0px_#000] flex flex-wrap items-center justify-between gap-3 animate-fadeIn">
           <div className="flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-black shrink-0 animate-bounce" />
+            <AlertTriangle className="w-4 h-4 text-black shrink-0" />
             <span>
-              [ALERT] <strong>{gameState.disconnectedPlayer.name.toUpperCase()}</strong> lost connection ({dropSeconds}s ago). Waiting for reconnection...
+              <strong>{gameState.disconnectedPlayer.name.toUpperCase()}</strong> lost connection ({dropSeconds}s ago). Waiting for reconnection...
             </span>
           </div>
 
@@ -414,10 +605,8 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
       {gameState.onlyOnePlayerLeft && gameState.status === 'in_progress' && (
         <div className="relative z-30 w-full bg-rose-600 text-white px-4 py-2 border-b-2 border-black font-mono font-bold text-xs md:text-sm shadow-[0_3px_0px_#000] flex flex-wrap items-center justify-between gap-3 animate-fadeIn">
           <div className="flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-yellow-300 shrink-0 animate-bounce" />
-            <span>
-              [ALERT] All opponents disconnected. You can wait or end the match.
-            </span>
+            <AlertTriangle className="w-4 h-4 text-yellow-300 shrink-0" />
+            <span>All opponents disconnected. You can wait or end the match.</span>
           </div>
 
           <button
@@ -425,7 +614,7 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
               soundService.play('click');
               socketClient.abortMatch('Match ended: Only 1 active player remained.');
             }}
-            className="px-3 py-1 bg-black text-white hover:bg-neutral-900 font-mono font-black text-xs uppercase transition border border-white shadow-[2px_2px_0px_#000]"
+            className="px-3 py-1 bg-black text-white hover:bg-neutral-900 font-mono font-black text-xs uppercase transition border border-white shadow-[2px_2px_0px_#000] flex items-center gap-1.5"
           >
             <StopCircle className="w-3.5 h-3.5" />
             <span>EXIT & ABORT</span>
@@ -435,54 +624,57 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
 
       {/* Floating Big UNO Alert Notification */}
       {unoAlertText && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 animate-bounce pointer-events-none">
-          <div className="px-5 py-2 bg-red-600 text-white font-mono font-black text-base border-2 border-amber-300 shadow-[5px_5px_0px_#000] flex items-center gap-2">
-            <Flame className="w-5 h-5 text-amber-300" />
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 animate-cardSnap pointer-events-none">
+          <div className="px-5 py-2 bg-red-600 text-white font-display font-black text-xl tracking-wider border-2 border-amber-300 shadow-[5px_5px_0px_#000] flex items-center gap-2">
+            <Flame className="w-5 h-5 text-amber-300 fill-current" />
             {unoAlertText}
           </div>
         </div>
       )}
 
-      {/* Floating Reaction Emote Bubble */}
+      {/* Floating Reaction Emote / Phrase Bubble */}
       {recentChatReaction && (
-        <div className="fixed top-24 left-1/2 -translate-x-1/2 z-40 animate-fadeIn pointer-events-none">
-          <div className="px-3.5 py-1.5 bg-neutral-900 border-2 border-neutral-700 shadow-[4px_4px_0px_#000] flex items-center gap-2 font-mono">
-            <span className="text-xs font-bold text-neutral-400">{recentChatReaction.name}:</span>
-            <span className="text-xl">{recentChatReaction.text}</span>
+        <div className="fixed top-28 left-1/2 -translate-x-1/2 z-40 animate-fadeIn pointer-events-none">
+          <div className="px-3.5 py-1.5 bg-neutral-950 border-2 border-neutral-600 shadow-[4px_4px_0px_#000] flex items-center gap-2">
+            <span className="font-mono text-xs font-bold text-amber-400">{recentChatReaction.name}:</span>
+            <span className="text-sm font-bold text-white">{recentChatReaction.text}</span>
           </div>
         </div>
       )}
 
       {/* MAIN GAME TABLE / WAITING ROOM */}
       {gameState.status === 'waiting' ? (
-        /* ================= WAITING LOBBY (Sharp Brutalist Box) ================= */
         <div className="relative z-10 flex-1 flex flex-col items-center justify-center p-4 max-w-xl mx-auto w-full text-center">
-          <div className="w-full bg-neutral-900 border-2 border-neutral-700 p-6 md:p-8 shadow-[6px_6px_0px_#000]">
+          <div className="w-full bg-neutral-900/95 border-2 border-neutral-700 p-6 md:p-8 shadow-[6px_6px_0px_#000]">
             <div className="inline-flex p-3 bg-emerald-950 border-2 border-emerald-500 mb-3 text-emerald-400 shadow-[2px_2px_0px_#000]">
               <Users className="w-7 h-7" />
             </div>
 
-            <h2 className="font-mono text-xl md:text-2xl font-black text-white uppercase tracking-wider mb-1">
+            <h2 className="font-display text-3xl font-black text-white uppercase tracking-wide mb-1">
               WAITING FOR PLAYERS
             </h2>
-            <p className="font-mono text-xs text-neutral-400 mb-5">
-              Share the Room Code to invite opponents. Requires 2 to 4 players.
+            <p className="font-mono text-[11px] text-neutral-400 mb-5 uppercase tracking-wide">
+              {gameState.settings.isSingleRound ? 'Single Round' : `First to ${gameState.settings.targetScore} PTS`}
+              {' · '}
+              {gameState.settings.stackDraw2 ? 'Stackable +2 ON' : 'Classic Rules'}
+              {' · '}
+              {gameState.settings.turnTimeoutSec || 180}s Turn Clock
             </p>
 
-            {/* Room Code Card (Sharp Box) */}
+            {/* Room Code Card */}
             <div
               onClick={handleCopyRoom}
               className="cursor-pointer flex items-center justify-between p-3.5 bg-neutral-950 border-2 border-neutral-800 hover:border-amber-400 transition mb-5 shadow-[3px_3px_0px_#000]"
             >
               <div className="text-left font-mono">
                 <span className="text-[10px] text-neutral-500 block uppercase font-bold">INVITE ROOM CODE</span>
-                <span className="text-2xl font-black text-amber-400 tracking-widest">
+                <span className="text-2xl font-black text-amber-400 tracking-widest tabular-nums">
                   {gameState.roomCode}
                 </span>
               </div>
               <div className="flex items-center gap-1.5 px-3 py-1.5 bg-neutral-800 hover:bg-amber-400 hover:text-black text-neutral-200 border border-neutral-700 font-mono text-xs font-bold uppercase transition">
                 {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedCode ? 'LINK COPIED!' : 'COPY LINK'}</span>
+                <span>{copiedCode ? 'COPIED!' : 'COPY LINK'}</span>
               </div>
             </div>
 
@@ -536,7 +728,7 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
                           )}
                         </div>
                         <div className="text-[10px] text-neutral-500">
-                          {p.isConnected ? 'CONNECTED' : 'DISCONNECTED'}
+                          {p.isConnected ? 'ONLINE' : 'OFFLINE'}
                         </div>
                       </div>
                     </div>
@@ -558,7 +750,7 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
               })}
             </div>
 
-            {/* Host Start Game Controls */}
+            {/* Host Start Game OR Guest Ready Toggle */}
             {isHost ? (
               <button
                 disabled={gameState.players.length < 2}
@@ -578,8 +770,24 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
                   : 'NEED AT LEAST 2 PLAYERS TO START'}
               </button>
             ) : (
-              <div className="py-3 px-4 bg-neutral-950 border-2 border-neutral-800 text-xs font-mono text-neutral-400 flex items-center justify-center gap-2 animate-pulse">
-                <span>Waiting for host to start the game...</span>
+              <div className="space-y-2.5">
+                <button
+                  onClick={() => {
+                    soundService.play('click');
+                    socketClient.setReady(!me?.isReady);
+                  }}
+                  className={`w-full py-3 border-2 font-mono font-black text-xs uppercase tracking-wider shadow-[4px_4px_0px_#000] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition flex items-center justify-center gap-2 ${
+                    me?.isReady
+                      ? 'bg-neutral-800 hover:bg-neutral-700 border-neutral-600 text-neutral-200'
+                      : 'bg-amber-400 hover:bg-amber-300 border-black text-black'
+                  }`}
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{me?.isReady ? 'READY! (CLICK TO CANCEL)' : 'MARK AS READY'}</span>
+                </button>
+                <div className="py-2 px-4 bg-neutral-950 border border-neutral-800 text-[11px] font-mono text-neutral-400">
+                  Waiting for host to start the match...
+                </div>
               </div>
             )}
           </div>
@@ -588,125 +796,164 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
         /* ================= ACTIVE GAME TABLE ================= */
         <div className="relative z-10 flex-1 flex flex-col justify-between py-2 px-2 md:px-6">
           {/* Opponents Section */}
-          <div className="w-full pt-1 pb-2">
-            {renderOpponents()}
-          </div>
+          <div className="w-full pt-1 pb-2">{renderOpponents()}</div>
 
-          {/* Center Table Play Area */}
-          <div className="relative flex flex-col items-center justify-center my-auto py-2">
+          {/* Center Table Play Arena */}
+          <div className="relative flex flex-col items-center justify-center my-auto py-3">
             {/* Active Turn Banner + Turn Countdown Timer */}
-            <div className="mb-3 flex flex-wrap items-center justify-center gap-2">
+            <div className="mb-4 flex flex-wrap items-center justify-center gap-2">
               <div
-                className={`px-3.5 py-1 border-2 font-mono text-xs font-black uppercase tracking-wider shadow-[3px_3px_0px_#000] flex items-center gap-2 transition-all ${
+                className={`px-3.5 py-1 border-2 font-mono text-xs font-black uppercase tracking-wider shadow-[3px_3px_0px_#000] flex items-center gap-2 transition-colors ${
                   isMyTurn
-                    ? 'bg-amber-400 text-black border-black shadow-[4px_4px_0px_#d97706] animate-pulse'
-                    : 'bg-neutral-900 text-neutral-300 border-neutral-700'
+                    ? 'bg-amber-400 text-black border-black shadow-[4px_4px_0px_#b45309]'
+                    : 'bg-neutral-950 text-neutral-200 border-neutral-700'
                 }`}
               >
                 {isMyTurn ? (
                   <>
-                    <Flame className="w-3.5 h-3.5 text-red-600 fill-current animate-bounce" />
-                    <span>YOUR TURN TO PLAY</span>
+                    <Zap className="w-3.5 h-3.5 text-red-600 fill-current" />
+                    <span>YOUR TURN</span>
                   </>
                 ) : (
-                  <>
-                    <span className="w-2 h-2 bg-amber-400 animate-ping" />
-                    <span>
-                      {gameState.players.find((p) => p.id === gameState.activePlayerId)?.name.toUpperCase() || 'PLAYER'}'S TURN
-                    </span>
-                  </>
+                  <span>
+                    {gameState.players.find((p) => p.id === gameState.activePlayerId)?.name.toUpperCase() || 'PLAYER'}'S TURN
+                  </span>
                 )}
               </div>
 
-              {/* 3-Minute Turn Limit Timer */}
               {gameState.status === 'in_progress' && (
                 <div
-                  className={`px-2.5 py-1 border-2 text-xs font-mono font-bold flex items-center gap-1.5 shadow-[2px_2px_0px_#000] ${
-                    turnSecondsRemaining <= 30
-                      ? 'bg-rose-950 border-rose-500 text-rose-300 animate-pulse'
-                      : 'bg-neutral-900 border-neutral-700 text-neutral-300'
+                  className={`px-2.5 py-1 border-2 text-xs font-mono font-bold tabular-nums flex items-center gap-1.5 shadow-[2px_2px_0px_#000] ${
+                    turnSecondsRemaining <= 15
+                      ? 'bg-rose-950 border-rose-500 text-rose-300'
+                      : 'bg-neutral-950 border-neutral-700 text-neutral-300'
                   }`}
-                  title="Turn timeout limit"
+                  title="Turn clock"
                 >
-                  <Clock className={`w-3 h-3 ${turnSecondsRemaining <= 30 ? 'text-rose-400' : 'text-amber-400'}`} />
+                  <Clock className={`w-3 h-3 ${turnSecondsRemaining <= 15 ? 'text-rose-400' : 'text-amber-400'}`} />
                   <span>
                     {Math.floor(turnSecondsRemaining / 60)}:{String(turnSecondsRemaining % 60).padStart(2, '0')}
                   </span>
                 </div>
               )}
+
+              {/* Active +2 Stack Penalty Badge */}
+              {pendingPenalty > 0 && (
+                <div className="px-3 py-1 bg-red-600 border-2 border-amber-300 text-white font-mono text-xs font-black uppercase shadow-[3px_3px_0px_#000] flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-amber-300" />
+                  <span>STACK PENALTY: +{pendingPenalty}</span>
+                </div>
+              )}
             </div>
 
-            {/* Piles and Central Action Row */}
-            <div className="flex items-center justify-center gap-6 md:gap-10">
-              {/* Draw Pile (Sharp tactile card stack) */}
-              <div className="flex flex-col items-center">
-                <div
-                  onClick={isMyTurn && !gameState.isPaused ? handleDrawCard : undefined}
-                  className={`relative cursor-pointer transition-all ${
-                    isMyTurn && !gameState.isPaused
-                      ? 'hover:scale-105 active:scale-95'
-                      : 'cursor-not-allowed opacity-85'
-                  }`}
-                  title={isMyTurn ? 'Click to Draw a Card' : 'Draw Pile'}
-                >
-                  {/* Visual 3D Stack depth */}
-                  <div className="absolute top-1 left-1 w-20 md:w-24 h-28 md:h-36 bg-neutral-900 border-2 border-neutral-800 -z-10 shadow-[2px_2px_0px_#000]" />
-                  <div className="absolute top-2 left-2 w-20 md:w-24 h-28 md:h-36 bg-neutral-950 border-2 border-neutral-800 -z-20 shadow-[2px_2px_0px_#000]" />
-
-                  <CardView isFaceDown size="lg" className="shadow-[4px_4px_0px_#000]" />
-
-                  {/* Draw Pile Count Badge */}
-                  <div className="absolute -bottom-3 left-1/2 -translate-x-1/2 px-2 py-0.5 bg-neutral-950 border-2 border-neutral-700 text-[10px] font-mono font-bold text-neutral-200 whitespace-nowrap shadow-[2px_2px_0px_#000]">
-                    {gameState.drawPileCount} CARDS
+            {/* Action Effect Stamp Popup */}
+            {visibleEffect && (
+              <div
+                key={visibleEffect.id}
+                className="absolute -top-6 left-1/2 -translate-x-1/2 z-30 pointer-events-none animate-impactStamp"
+              >
+                <div className="px-4 py-1.5 bg-neutral-950 border-2 border-amber-400 shadow-[4px_4px_0px_#000] text-center whitespace-nowrap">
+                  <div className="font-display font-black text-lg tracking-wider text-amber-400 leading-none">
+                    {visibleEffect.label}
                   </div>
-
-                  {isMyTurn && !gameState.isPaused && (
-                    <div className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 hover:opacity-100 transition-opacity">
-                      <span className="font-mono font-black text-amber-300 text-xs uppercase tracking-wider">
-                        +1 DRAW
-                      </span>
-                    </div>
+                  {visibleEffect.sublabel && (
+                    <div className="font-mono text-[10px] text-neutral-200 mt-0.5">{visibleEffect.sublabel}</div>
                   )}
                 </div>
               </div>
+            )}
 
-              {/* Active Color & Discard Pile (Sharp Box) */}
-              <div className="flex flex-col items-center">
-                <div className="relative">
-                  {/* Color frame */}
-                  <div
-                    className={`absolute -inset-2 border-2 ${
-                      gameState.activeColor ? COLOR_BORDER_MAP[gameState.activeColor] : 'border-neutral-600'
-                    } transition-all duration-200 pointer-events-none`}
-                  />
+            {/* Center Architectural Table Frame around Draw & Discard Piles */}
+            <div className="relative px-6 py-5 md:px-10 md:py-6 bg-black/35 border-2 border-neutral-700/80 shadow-[6px_6px_0px_rgba(0,0,0,0.85)]">
+              <div className="flex items-center justify-center gap-6 md:gap-10">
+                {/* Draw Pile */}
+                <div className="flex flex-col items-center">
+                  <button
+                    type="button"
+                    onClick={isMyTurn && !gameState.isPaused ? handleDrawCard : undefined}
+                    disabled={!isMyTurn || gameState.isPaused}
+                    className={`relative transition-transform duration-150 focus:outline-none ${
+                      isMyTurn && !gameState.isPaused
+                        ? 'cursor-pointer hover:-translate-y-1 active:translate-y-0.5'
+                        : 'cursor-not-allowed opacity-85'
+                    }`}
+                    title={
+                      pendingPenalty > 0
+                        ? `Draw +${pendingPenalty} stacked penalty cards`
+                        : isMyTurn
+                        ? 'Draw 1 Card (Shortcut: D)'
+                        : 'Draw Pile'
+                    }
+                  >
+                    <div className="absolute top-1 left-1 w-20 md:w-24 h-28 md:h-36 bg-neutral-900 border-2 border-neutral-700 -z-10" />
+                    <div className="absolute top-2 left-2 w-20 md:w-24 h-28 md:h-36 bg-neutral-950 border-2 border-neutral-800 -z-20" />
 
-                  {gameState.topDiscard ? (
-                    <CardView card={gameState.topDiscard} size="lg" className="shadow-[4px_4px_0px_#000]" />
-                  ) : (
-                    <div className="w-24 h-36 border-2 border-dashed border-neutral-700 flex items-center justify-center text-xs font-mono text-neutral-500">
-                      DISCARD
-                    </div>
-                  )}
+                    <CardView
+                      isFaceDown
+                      size="lg"
+                      className={
+                        isMyTurn && playableCount === 0 && !gameState.pendingDrawnCard
+                          ? 'ring-2 ring-amber-400 ring-offset-2 ring-offset-neutral-950 shadow-[4px_4px_0px_#000]'
+                          : 'shadow-[4px_4px_0px_#000]'
+                      }
+                    />
 
-                  {/* Active Color Tag */}
-                  {gameState.activeColor && (
                     <div
-                      className={`absolute -bottom-3 left-1/2 -translate-x-1/2 px-2.5 py-0.5 ${
-                        COLOR_BG_MAP[gameState.activeColor]
-                      } font-mono text-[10px] font-black uppercase tracking-wider border-2 border-black whitespace-nowrap shadow-[2px_2px_0px_#000]`}
+                      className={`absolute -bottom-3 left-1/2 -translate-x-1/2 px-2 py-0.5 border-2 text-[10px] font-mono font-bold whitespace-nowrap shadow-[2px_2px_0px_#000] tabular-nums ${
+                        isMyTurn && pendingPenalty > 0
+                          ? 'bg-red-600 border-amber-300 text-white'
+                          : isMyTurn && playableCount === 0 && !gameState.pendingDrawnCard
+                          ? 'bg-amber-400 border-black text-black'
+                          : 'bg-neutral-950 border-neutral-700 text-neutral-200'
+                      }`}
                     >
-                      COLOR: {gameState.activeColor}
+                      {isMyTurn && pendingPenalty > 0
+                        ? `TAKE +${pendingPenalty}`
+                        : isMyTurn && playableCount === 0 && !gameState.pendingDrawnCard
+                        ? '+1 DRAW'
+                        : `${gameState.drawPileCount} LEFT`}
                     </div>
-                  )}
+                  </button>
+                </div>
+
+                {/* Active Color & Discard Pile */}
+                <div className="flex flex-col items-center">
+                  <div className="relative">
+                    <div
+                      className={`absolute -inset-2 border-2 ${
+                        gameState.activeColor ? COLOR_BORDER_MAP[gameState.activeColor] : 'border-neutral-600'
+                      } pointer-events-none`}
+                    />
+
+                    {gameState.topDiscard ? (
+                      <div key={`${gameState.topDiscard.id}_${gameState.discardPileCount}`} className="animate-cardSnap">
+                        <CardView card={gameState.topDiscard} size="lg" className="shadow-[4px_4px_0px_#000]" />
+                      </div>
+                    ) : (
+                      <div className="w-24 h-36 border-2 border-dashed border-neutral-700 flex items-center justify-center text-xs font-mono text-neutral-500">
+                        DISCARD
+                      </div>
+                    )}
+
+                    {gameState.activeColor && (
+                      <div
+                        className={`absolute -bottom-3 left-1/2 -translate-x-1/2 px-2.5 py-0.5 ${
+                          COLOR_BG_MAP[gameState.activeColor]
+                        } font-mono text-[10px] font-black uppercase tracking-wider border-2 border-black whitespace-nowrap shadow-[2px_2px_0px_#000]`}
+                      >
+                        {gameState.activeColor}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* Interactive Turn Action Prompt / Drawn Card Options (Sharp Box) */}
+            {/* Interactive Turn Action Prompt / Drawn Card Options */}
             {isMyTurn && !gameState.isPaused && gameState.pendingDrawnCard && (
-              <div className="mt-4 p-3 bg-neutral-900 border-2 border-amber-400 shadow-[4px_4px_0px_#000] flex flex-col sm:flex-row items-center gap-3 animate-fadeIn">
+              <div className="mt-5 p-3 bg-neutral-950 border-2 border-amber-400 shadow-[4px_4px_0px_#000] flex flex-col sm:flex-row items-center gap-3 animate-fadeIn">
                 <span className="font-mono text-xs font-bold text-white uppercase">
-                  PLAY DRAWN CARD OR PASS?
+                  DRAWN CARD IS PLAYABLE:
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -717,15 +964,15 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
                         socketClient.playCard(gameState.pendingDrawnCard!.id);
                       }
                     }}
-                    className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 border-2 border-black text-black font-mono font-black text-xs uppercase shadow-[2px_2px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] transition"
+                    className="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 border-2 border-black text-black font-mono font-black text-xs uppercase shadow-[2px_2px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] transition"
                   >
-                    PLAY CARD
+                    PLAY NOW
                   </button>
                   <button
                     onClick={() => socketClient.passTurn()}
-                    className="px-3 py-1.5 bg-neutral-950 hover:bg-neutral-800 border-2 border-neutral-700 text-neutral-300 font-mono font-bold text-xs uppercase shadow-[2px_2px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] transition"
+                    className="px-3.5 py-1.5 bg-neutral-900 hover:bg-neutral-800 border-2 border-neutral-700 text-neutral-300 font-mono font-bold text-xs uppercase shadow-[2px_2px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] transition"
                   >
-                    PASS TURN
+                    KEEP & PASS
                   </button>
                 </div>
               </div>
@@ -734,40 +981,43 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
 
           {/* Bottom Player Hand Area */}
           <div className="relative z-20 w-full flex flex-col items-center pb-2">
-            {/* Quick Action Buttons Row (UNO Button & Catch UNO Button & Emotes) */}
-            <div className="flex items-center justify-between w-full max-w-4xl px-2 mb-2">
-              {/* Left: Catch UNO Button */}
-              <div>
+            {/* Toolbar: Catch UNO / Quick Chat & Emotes / Sort & UNO Button */}
+            <div className="flex flex-wrap items-center justify-between gap-2 w-full max-w-5xl px-2 mb-2">
+              {/* Left: Catch UNO or Quick Reaction Bar */}
+              <div className="flex flex-wrap items-center gap-1.5">
                 {gameState.canCatchUnoTarget ? (
                   <button
                     onClick={() => {
                       soundService.play('click');
                       socketClient.catchUno();
                     }}
-                    className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white font-mono font-black text-xs uppercase tracking-wider border-2 border-amber-300 shadow-[4px_4px_0px_#000] animate-bounce flex items-center gap-1.5"
-                    title={`Catch ${gameState.canCatchUnoTarget.targetPlayerName} for forgetting to call UNO!`}
+                    className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white font-mono font-black text-xs uppercase tracking-wider border-2 border-amber-300 shadow-[4px_4px_0px_#000] flex items-center gap-1.5"
+                    title={`Catch ${gameState.canCatchUnoTarget.targetPlayerName} for not calling UNO!`}
                   >
                     <AlertCircle className="w-4 h-4 text-amber-300" />
                     CATCH UNO! ({gameState.canCatchUnoTarget.targetPlayerName.toUpperCase()})
                   </button>
                 ) : (
-                  /* Quick Talk & Emote bar (Sharp Boxes) */
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {/* Emote bar */}
-                    <div className="flex items-center gap-1 bg-neutral-900 p-1 border-2 border-neutral-700 shadow-[2px_2px_0px_#000]">
-                      {['🔥', '🤝', '😱', '😂', '🤔', 'GG'].map((emoji) => (
+                  <>
+                    <div className="flex items-center gap-0.5 bg-neutral-950 p-1 border-2 border-neutral-700 shadow-[2px_2px_0px_#000]">
+                      {['🔥', '😱', '😂', 'GG'].map((emoji) => (
                         <button
                           key={emoji}
                           onClick={() => handleSendEmote(emoji)}
-                          className="px-1.5 h-6 flex items-center justify-center hover:bg-neutral-800 text-xs font-mono font-bold transition hover:scale-110"
+                          className="px-1.5 h-6 flex items-center justify-center hover:bg-neutral-800 text-xs font-mono font-bold transition"
                           title={`Send ${emoji}`}
                         >
                           {emoji}
                         </button>
                       ))}
+                      <button
+                        onClick={() => handleSendQuickPhrase('Nice play!')}
+                        className="hidden md:flex px-2 h-6 items-center justify-center hover:bg-neutral-800 text-[10px] font-mono font-bold text-neutral-300 border-l border-neutral-800"
+                      >
+                        Nice!
+                      </button>
                     </div>
 
-                    {/* Quick Text Input to Talk */}
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
@@ -777,15 +1027,15 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
                           setChatInputText('');
                         }
                       }}
-                      className="hidden sm:flex items-center gap-1 bg-neutral-900 px-2 py-1 border-2 border-neutral-700 shadow-[2px_2px_0px_#000]"
+                      className="hidden sm:flex items-center gap-1 bg-neutral-950 px-2 py-1 border-2 border-neutral-700 shadow-[2px_2px_0px_#000]"
                     >
                       <input
                         type="text"
                         value={chatInputText}
                         onChange={(e) => setChatInputText(e.target.value)}
-                        placeholder="Type message..."
+                        placeholder="Quick chat..."
                         maxLength={60}
-                        className="bg-transparent text-xs font-mono text-white placeholder-neutral-500 focus:outline-none w-28 md:w-36"
+                        className="bg-transparent text-xs font-mono text-white placeholder-neutral-500 focus:outline-none w-24 md:w-32"
                       />
                       <button
                         type="submit"
@@ -796,23 +1046,36 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
                         <Send className="w-3.5 h-3.5" />
                       </button>
                     </form>
-                  </div>
+                  </>
                 )}
               </div>
 
-              {/* Center / Right: Big Official UNO Button (Sharp Box) */}
-              <div className="flex items-center gap-2">
+              {/* Right: Sort Hand & Official UNO Button */}
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  onClick={handleToggleSort}
+                  className={`px-2.5 py-2 border-2 font-mono text-[11px] font-bold uppercase flex items-center gap-1.5 shadow-[2px_2px_0px_#000] active:translate-x-[1px] active:translate-y-[1px] transition ${
+                    sortHand
+                      ? 'bg-neutral-800 border-amber-400/80 text-amber-300'
+                      : 'bg-neutral-950 border-neutral-700 text-neutral-400 hover:text-white'
+                  }`}
+                  title="Toggle Color & Rank Card Sorting"
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{sortHand ? 'SORTED' : 'SORT'}</span>
+                </button>
+
                 <button
                   onClick={() => {
                     soundService.play('click');
                     socketClient.callUno();
                   }}
-                  className={`px-5 py-2 font-mono font-black text-xs md:text-sm tracking-wider uppercase shadow-[4px_4px_0px_#000] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all flex items-center gap-1.5 border-2 ${
-                    me?.cardCount === 1 || me?.cardCount === 2
-                      ? 'bg-red-600 hover:bg-red-500 text-white border-amber-300 ring-2 ring-red-500 animate-pulse'
-                      : 'bg-neutral-900 hover:bg-neutral-800 text-neutral-300 border-neutral-700'
+                  className={`px-4 py-2 font-display font-black text-base tracking-wider uppercase shadow-[4px_4px_0px_#000] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-colors flex items-center gap-1.5 border-2 ${
+                    me && (me.cardCount === 1 || me.cardCount === 2)
+                      ? 'bg-red-600 hover:bg-red-500 text-white border-amber-300 ring-2 ring-red-500'
+                      : 'bg-neutral-950 hover:bg-neutral-800 text-neutral-300 border-neutral-700'
                   }`}
-                  title="Call UNO when you have 1 or 2 cards left!"
+                  title="Shout UNO when down to 1 or 2 cards (Shortcut: U)"
                 >
                   <Flame className="w-4 h-4 text-amber-300 fill-current" />
                   <span>UNO!</span>
@@ -822,28 +1085,17 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
             </div>
 
             {/* Hand Cards Fan Spread */}
-            <div className="w-full flex justify-center overflow-x-auto py-2 px-2 no-scrollbar">
-              <div className="inline-flex items-end justify-center min-w-max pb-2">
-                {gameState.myHand.length === 0 ? (
+            <div className="w-full flex justify-center overflow-x-auto py-3 px-4 no-scrollbar">
+              <div className="inline-flex items-end justify-center min-w-max pb-2 pt-3">
+                {displayedHand.length === 0 ? (
                   <div className="font-mono text-xs text-neutral-400 italic">No cards in hand.</div>
                 ) : (
-                  gameState.myHand.map((card, index) => {
-                    const topDiscard = gameState.topDiscard;
-                    const activeColor = gameState.activeColor;
-                    const isPlayable = Boolean(
-                      isMyTurn &&
-                      !gameState.isPaused &&
-                      topDiscard &&
-                      activeColor &&
-                      (card.color === 'wild' ||
-                        card.color === activeColor ||
-                        card.value === topDiscard.value)
-                    );
-
-                    const total = gameState.myHand.length;
-                    const spreadAngle = total > 1 ? Math.min(3.5, 28 / total) : 0;
+                  displayedHand.map((card, index) => {
+                    const isPlayable = checkCardPlayable(card);
+                    const total = displayedHand.length;
+                    const spreadAngle = total > 1 ? Math.min(2.8, 24 / total) : 0;
                     const angle = (index - (total - 1) / 2) * spreadAngle;
-                    const translateY = Math.abs(index - (total - 1) / 2) * 2;
+                    const translateY = Math.abs(index - (total - 1) / 2) * 1.5;
 
                     return (
                       <div
@@ -858,6 +1110,7 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
                           card={card}
                           size="md"
                           isPlayable={isPlayable}
+                          dimUnplayable={isMyTurn && !gameState.isPaused && !isPlayable}
                           disabled={!isMyTurn || gameState.isPaused}
                           onClick={() => handleCardClick(card)}
                         />
@@ -868,83 +1121,144 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
               </div>
             </div>
 
-            {/* Player Status Badge (Sharp Box) */}
-            <div className="flex items-center gap-3 font-mono text-[11px] text-neutral-400 mt-0.5 bg-neutral-900 border border-neutral-800 px-3 py-1">
-              <span className="font-bold text-white flex items-center gap-1">
-                HAND: <strong className="text-amber-400">{gameState.myHand.length} CARDS</strong>
+            {/* Player Status Strip */}
+            <div className="flex flex-wrap items-center justify-center gap-2.5 font-mono text-[11px] text-neutral-400 mt-0.5 bg-neutral-950/95 border-2 border-neutral-800 px-3 py-1 tabular-nums shadow-[2px_2px_0px_#000]">
+              <span className="font-bold text-white">
+                HAND <strong className="text-amber-400">{gameState.myHand.length}</strong>
               </span>
-              <span>•</span>
-              <span>
-                MATCH SCORE: <strong className="text-white">{me?.totalScore || 0} PTS</strong>
-              </span>
-              {me?.calledUno && (
+              {isMyTurn && !gameState.isPaused && (
                 <>
-                  <span>•</span>
-                  <span className="text-amber-400 font-bold flex items-center gap-1">
-                    <Flame className="w-3 h-3 text-red-500 fill-current" /> UNO CALLED!
+                  <span>·</span>
+                  <span className={playableCount > 0 ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                    {playableCount > 0
+                      ? `${playableCount} PLAYABLE`
+                      : pendingPenalty > 0
+                      ? `TAKE +${pendingPenalty}`
+                      : 'DRAW CARD'}
                   </span>
                 </>
               )}
+              <span>·</span>
+              <span>
+                SCORE <strong className="text-white">{me?.totalScore || 0} PTS</strong>
+              </span>
+              {me?.calledUno && (
+                <>
+                  <span>·</span>
+                  <span className="text-amber-400 font-bold flex items-center gap-1">
+                    <Flame className="w-3 h-3 text-red-500 fill-current" /> UNO ACTIVE
+                  </span>
+                </>
+              )}
+              <span className="hidden lg:inline text-neutral-600">· [D] DRAW · [U] UNO</span>
             </div>
           </div>
         </div>
       )}
 
-      {/* Action Logs Drawer Toggle (Sharp Box) */}
+      {/* Persistent Tabbed Chat & Game Events Drawer */}
       <div className="fixed bottom-2 right-2 z-40">
         <button
-          onClick={() => setShowLogs(!showLogs)}
-          className="flex items-center gap-1.5 px-3 py-1 bg-neutral-900 hover:bg-neutral-800 border-2 border-neutral-700 font-mono text-xs font-bold text-neutral-300 shadow-[3px_3px_0px_#000] transition uppercase"
+          onClick={() => {
+            const opening = !showDrawer;
+            setShowDrawer(opening);
+            if (opening && drawerTab === 'chat') {
+              setUnreadChatCount(0);
+            }
+          }}
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-neutral-950 hover:bg-neutral-900 border-2 border-neutral-700 font-mono text-xs font-bold text-neutral-200 shadow-[3px_3px_0px_#000] transition uppercase"
         >
           <MessageSquare className="w-3.5 h-3.5 text-amber-400" />
-          <span>GAME LOG</span>
-          {showLogs ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+          <span>FEED</span>
+          {unreadChatCount > 0 && !showDrawer && (
+            <span className="px-1 bg-amber-400 text-black text-[10px] font-black tabular-nums">
+              {unreadChatCount}
+            </span>
+          )}
+          {showDrawer ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
         </button>
 
-        {showLogs && (
-          <div className="absolute bottom-9 right-0 w-80 md:w-96 bg-neutral-950 border-2 border-neutral-700 p-3 shadow-[5px_5px_0px_#000] max-h-64 overflow-y-auto space-y-1 font-mono text-xs text-neutral-300">
-            <div className="font-bold text-neutral-400 pb-1 mb-1 border-b border-neutral-800 flex justify-between uppercase">
-              <span>ACTION EVENTS</span>
-              <span>{gameState.logs.length} EVENTS</span>
+        {showDrawer && (
+          <div className="absolute bottom-10 right-0 w-80 md:w-96 bg-neutral-950 border-2 border-neutral-700 shadow-[5px_5px_0px_#000] flex flex-col max-h-72">
+            {/* Tabs */}
+            <div className="flex border-b-2 border-neutral-800 bg-neutral-900">
+              <button
+                onClick={() => {
+                  setDrawerTab('chat');
+                  setUnreadChatCount(0);
+                }}
+                className={`flex-1 py-2 font-mono text-[11px] font-bold uppercase transition ${
+                  drawerTab === 'chat'
+                    ? 'bg-neutral-950 text-amber-400 border-b-2 border-amber-400'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                CHAT ({chatHistory.length})
+              </button>
+              <button
+                onClick={() => setDrawerTab('events')}
+                className={`flex-1 py-2 font-mono text-[11px] font-bold uppercase transition ${
+                  drawerTab === 'events'
+                    ? 'bg-neutral-950 text-amber-400 border-b-2 border-amber-400'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                GAME LOG ({gameState.logs.length})
+              </button>
             </div>
-            {gameState.logs.length === 0 ? (
-              <div className="text-neutral-500 italic py-2">No actions logged yet.</div>
-            ) : (
-              [...gameState.logs].reverse().map((entry) => (
-                <div
-                  key={entry.id}
-                  className={`py-0.5 border-b border-neutral-900 ${
-                    entry.type === 'challenge'
-                      ? 'text-amber-300 font-semibold'
-                      : entry.type === 'uno'
-                      ? 'text-rose-400 font-bold'
-                      : entry.type === 'round_win'
-                      ? 'text-emerald-400 font-bold'
-                      : entry.type === 'pause' || entry.type === 'resume'
-                      ? 'text-blue-300 font-semibold'
-                      : entry.type === 'timeout'
-                      ? 'text-orange-400 font-bold'
-                      : 'text-neutral-300'
-                  }`}
-                >
-                  {entry.message}
-                </div>
-              ))
-            )}
+
+            {/* Content */}
+            <div className="p-3 overflow-y-auto space-y-1.5 font-mono text-xs text-neutral-300 flex-1 max-h-56">
+              {drawerTab === 'chat' ? (
+                chatHistory.length === 0 ? (
+                  <div className="text-neutral-500 italic py-4 text-center">
+                    No chat messages yet. Say hello!
+                  </div>
+                ) : (
+                  chatHistory.map((item) => (
+                    <div key={item.id} className="py-1 border-b border-neutral-900">
+                      <span className="text-amber-400 font-bold">{item.playerName}: </span>
+                      <span className="text-neutral-200">{item.emote || item.message}</span>
+                    </div>
+                  ))
+                )
+              ) : gameState.logs.length === 0 ? (
+                <div className="text-neutral-500 italic py-4 text-center">No actions logged yet.</div>
+              ) : (
+                [...gameState.logs].reverse().map((entry) => (
+                  <div
+                    key={entry.id}
+                    className={`py-0.5 border-b border-neutral-900 ${
+                      entry.type === 'challenge'
+                        ? 'text-amber-300 font-semibold'
+                        : entry.type === 'uno'
+                        ? 'text-rose-400 font-bold'
+                        : entry.type === 'round_win'
+                        ? 'text-emerald-400 font-bold'
+                        : entry.type === 'pause' || entry.type === 'resume'
+                        ? 'text-blue-300 font-semibold'
+                        : entry.type === 'timeout'
+                        ? 'text-orange-400 font-bold'
+                        : 'text-neutral-300'
+                    }`}
+                  >
+                    {entry.message}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         )}
       </div>
 
       {/* MODALS */}
-
-      {/* Paused Overlay (Sharp Box) */}
       {gameState.isPaused && (
         <div className="fixed inset-0 z-45 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fadeIn">
           <div className="w-full max-w-sm bg-neutral-900 border-2 border-amber-400 p-6 shadow-[6px_6px_0px_#000] text-white text-center">
             <div className="w-12 h-12 bg-amber-400 border border-black text-black mx-auto mb-3 flex items-center justify-center">
               <Pause className="w-6 h-6" />
             </div>
-            <h3 className="font-mono text-xl font-black uppercase tracking-wider text-amber-400 mb-1">
+            <h3 className="font-display text-2xl font-black uppercase tracking-wide text-amber-400 mb-1">
               MATCH PAUSED
             </h3>
             <p className="font-mono text-xs text-neutral-300 mb-5">
@@ -964,18 +1278,17 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
         </div>
       )}
 
-      {/* Abort Confirmation Dialog (Sharp Box) */}
       {showAbortConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 animate-fadeIn">
           <div className="w-full max-w-md bg-neutral-900 border-2 border-rose-600 p-6 shadow-[6px_6px_0px_#000] text-white text-center">
             <div className="w-12 h-12 bg-rose-950 border-2 border-rose-600 text-rose-400 mx-auto mb-3 flex items-center justify-center">
               <StopCircle className="w-6 h-6" />
             </div>
-            <h3 className="font-mono text-xl font-black uppercase tracking-wider text-rose-400 mb-1">
+            <h3 className="font-display text-2xl font-black uppercase tracking-wide text-rose-400 mb-1">
               ABORT MATCH?
             </h3>
             <p className="font-mono text-xs text-neutral-300 mb-5">
-              Are you sure you want to abort the match? The game will immediately end for all players and return to the lobby.
+              Are you sure you want to abort the match? The game will immediately end for all players.
             </p>
             <div className="flex gap-2.5">
               <button
@@ -995,19 +1308,20 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
         </div>
       )}
 
-      {/* Match Aborted Banner / Dialog (Sharp Box) */}
       {gameState.status === 'aborted' && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 animate-fadeIn">
           <div className="w-full max-w-md bg-neutral-900 border-2 border-amber-400 p-6 shadow-[6px_6px_0px_#000] text-white text-center">
             <div className="w-12 h-12 bg-amber-400 border border-black text-black mx-auto mb-3 flex items-center justify-center">
               <AlertTriangle className="w-6 h-6" />
             </div>
-            <h3 className="font-mono text-xl font-black uppercase tracking-wider text-amber-400 mb-1">
+            <h3 className="font-display text-2xl font-black uppercase tracking-wide text-amber-400 mb-1">
               MATCH ABORTED
             </h3>
             <p className="font-mono text-xs text-neutral-200 mb-1">
               {gameState.abortInfo?.abortedBy ? (
-                <>Aborted by <strong className="text-white">{gameState.abortInfo.abortedBy}</strong></>
+                <>
+                  Aborted by <strong className="text-white">{gameState.abortInfo.abortedBy}</strong>
+                </>
               ) : (
                 'The match was ended early.'
               )}
@@ -1029,14 +1343,12 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
         </div>
       )}
 
-      {/* Color Picker Modal */}
       <ColorPickerModal
         isOpen={pendingWildCard !== null}
         onSelectColor={handleSelectColor}
         title={pendingWildCard?.value === 'wild4' ? 'WILD +4 COLOR' : 'WILD COLOR'}
       />
 
-      {/* Challenge Modal */}
       {gameState.activeChallenge && gameState.activeChallenge.targetPlayerId === gameState.myPlayerId && (
         <ChallengeModal
           challenge={gameState.activeChallenge}
@@ -1044,7 +1356,6 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
         />
       )}
 
-      {/* Scoreboard Modal */}
       <ScoreboardModal
         gameState={gameState}
         onNextRound={() => socketClient.nextRound()}
@@ -1052,7 +1363,6 @@ export const GameTable: React.FC<GameTableProps> = ({ gameState, onLeaveRoom }) 
         onLeaveRoom={onLeaveRoom}
       />
 
-      {/* How to Play Modal */}
       <HowToPlayModal isOpen={showHowToPlay} onClose={() => setShowHowToPlay(false)} />
     </div>
   );
