@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { ClientGameState } from './types/uno.ts';
 import { socketClient, getActiveRoom, setActiveRoom } from './services/socket.ts';
 import { soundService } from './services/sound.ts';
+import { authService } from './services/auth.ts';
 import { Lobby } from './components/Lobby.tsx';
 import { GameTable } from './components/GameTable.tsx';
 
@@ -96,8 +97,9 @@ export default function App() {
     if (targetRoom) {
       const savedName = localStorage.getItem('uno_player_name');
       const savedAvatar = localStorage.getItem('uno_player_avatar');
+      const currentAccount = authService.getUser()?.username;
       socketClient
-        .reconnect(targetRoom, savedName || undefined, savedAvatar || undefined)
+        .reconnect(targetRoom, savedName || undefined, savedAvatar || undefined, currentAccount)
         .then((res) => {
           if (res.success && res.roomCode) {
             setActiveRoomCode(res.roomCode);

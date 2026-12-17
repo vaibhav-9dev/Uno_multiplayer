@@ -15,15 +15,25 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', 1);
+
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
     origin: '*',
     methods: ['GET', 'POST'],
   },
+  pingTimeout: 60000,
+  pingInterval: 25000,
+  maxHttpBufferSize: 512 * 1024, // 512KB max packet size
 });
 
-app.use(express.json());
+app.use(express.json({ limit: '64kb' }));
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
 
 // Broadcast personalized client states to all players in a room
 function broadcastRoomState(room: UnoRoom) {
@@ -200,13 +210,17 @@ io.on('connection', (socket: Socket) => {
   // Guaranteed fallback that bypasses P2P NAT/firewall blocks entirely
   socket.on('voice:audio-chunk', (data: { audio: any; roomCode?: string; sampleRate?: number }) => {
     const code = data?.roomCode || currentRoomCode;
-    if (code && data?.audio) {
-      socket.to(code).emit('voice:audio-chunk', {
-        socketId: socket.id,
-        audio: data.audio,
-        sampleRate: data.sampleRate,
-      });
-    }
+    if (!code || !data?.audio || !socket.rooms.has(code)) return;
+    const byteLen = data.audio?.byteLength || data.audio?.length || 0;
+    if (byteLen === 0 || byteLen > 65536) return;
+
+    socket.to(code).emit('voice:audio-chunk', {
+      socketId: socket.id,
+      audio: data.audio,
+      sampleRate: typeof data.sampleRate === 'number' && data.sampleRate >= 8000 && data.sampleRate <= 96000
+        ? data.sampleRate
+        : 24000,
+    });
   });
 
   socket.on('voice:leave', () => {
@@ -269,14 +283,24 @@ io.on('connection', (socket: Socket) => {
 
   // Create room
   socket.on('room:create', (data: { name: string; avatar: string; sessionToken: string; settings?: any; accountUsername?: string }, callback) => {
-    sessionToken = data.sessionToken;
+    sessionToken = data?.sessionToken || socket.id;
+    const cleanName = typeof data?.name === 'string' && data.name.trim() ? data.name.trim().slice(0, 20) : 'Host';
+    const cleanAvatar = typeof data?.avatar === 'string' && data.avatar ? data.avatar.slice(0, 16) : 'fox';
+    const rawSettings = data?.settings || {};
+    const sanitizedSettings = {
+      maxPlayers: Math.min(4, Math.max(2, Number(rawSettings.maxPlayers) || 4)),
+      targetScore: Math.min(2000, Math.max(1, Number(rawSettings.targetScore) || 500)),
+      isSingleRound: Boolean(rawSettings.isSingleRound),
+      isPrivate: Boolean(rawSettings.isPrivate),
+    };
+
     const room = roomManager.createRoom(
       socket.id,
       sessionToken,
-      data.name || 'Host',
-      data.avatar || 'fox',
-      data.settings,
-      data.accountUsername
+      cleanName,
+      cleanAvatar,
+      sanitizedSettings,
+      data?.accountUsername
     );
 
     currentRoomCode = room.roomCode;
@@ -288,14 +312,16 @@ io.on('connection', (socket: Socket) => {
 
   // Join room
   socket.on('room:join', (data: { roomCode: string; name: string; avatar: string; sessionToken: string; accountUsername?: string }, callback) => {
-    sessionToken = data.sessionToken;
+    sessionToken = data?.sessionToken || socket.id;
+    const cleanName = typeof data?.name === 'string' && data.name.trim() ? data.name.trim().slice(0, 20) : 'Player';
+    const cleanAvatar = typeof data?.avatar === 'string' && data.avatar ? data.avatar.slice(0, 16) : 'bear';
     const res = roomManager.joinRoom(
-      data.roomCode,
+      data?.roomCode || '',
       socket.id,
       sessionToken,
-      data.name || 'Player',
-      data.avatar || 'bear',
-      data.accountUsername
+      cleanName,
+      cleanAvatar,
+      data?.accountUsername
     );
     if (!res.success || !res.room) {
       return callback?.({ success: false, message: res.message });
@@ -310,13 +336,15 @@ io.on('connection', (socket: Socket) => {
 
   // Quick match
   socket.on('room:quick-match', (data: { name: string; avatar: string; sessionToken: string; accountUsername?: string }, callback) => {
-    sessionToken = data.sessionToken;
+    sessionToken = data?.sessionToken || socket.id;
+    const cleanName = typeof data?.name === 'string' && data.name.trim() ? data.name.trim().slice(0, 20) : 'Player';
+    const cleanAvatar = typeof data?.avatar === 'string' && data.avatar ? data.avatar.slice(0, 16) : 'panda';
     const { room, isNew } = roomManager.findQuickMatch(
       socket.id,
       sessionToken,
-      data.name || 'Player',
-      data.avatar || 'panda',
-      data.accountUsername
+      cleanName,
+      cleanAvatar,
+      data?.accountUsername
     );
 
     currentRoomCode = room.roomCode;
@@ -332,15 +360,16 @@ io.on('connection', (socket: Socket) => {
     const room = roomManager.getRoom(currentRoomCode);
     if (!room) return;
 
-    room.setReady(socket.id, data.isReady);
+    room.setReady(socket.id, Boolean(data?.isReady));
     broadcastRoomState(room);
   });
 
-  // Start game / Start next round
+  // Start game / Start new match
   socket.on('game:start', () => {
     if (!currentRoomCode) return;
     const room = roomManager.getRoom(currentRoomCode);
     if (!room || room.hostId !== socket.id) return;
+    if (room.status !== 'waiting' && room.status !== 'game_over') return;
 
     if (room.players.length < 2) {
       socket.emit('game:error', { message: 'Need at least 2 players to start UNO!' });
@@ -358,6 +387,7 @@ io.on('connection', (socket: Socket) => {
     if (!currentRoomCode) return;
     const room = roomManager.getRoom(currentRoomCode);
     if (!room || room.hostId !== socket.id) return;
+    if (room.status !== 'round_over') return;
 
     const started = room.startRound();
     if (started) {
@@ -478,12 +508,16 @@ io.on('connection', (socket: Socket) => {
     const player = room.players.find((p) => p.id === socket.id);
     if (!player) return;
 
+    const message = typeof data?.message === 'string' ? data.message.trim().slice(0, 80) : undefined;
+    const emote = typeof data?.emote === 'string' ? data.emote.trim().slice(0, 12) : undefined;
+    if (!message && !emote) return;
+
     io.to(room.roomCode).emit('game:chat-message', {
       playerId: player.id,
       playerName: player.name,
       avatar: player.avatar,
-      message: data.message,
-      emote: data.emote,
+      message,
+      emote,
       timestamp: Date.now(),
     });
   });
@@ -627,8 +661,19 @@ async function startServer() {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`UNO Server running at http://0.0.0.0:${PORT}`);
+    console.log(`UNO Server running at http://0.0.0.0:${PORT} (${process.env.NODE_ENV || 'development'})`);
   });
+
+  const shutdown = () => {
+    io.close();
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 startServer().catch((err) => {

@@ -40,19 +40,5 @@
     "lastActiveAt": 1793955091897,
     "salt": "f239382cdf1679a58ab40686a8f3f159",
     "passwordHash": "365b640fb991bd520b43134556274696bcab76876747f9e622ba77260c698820"
-  },
-  {
-    "username": "pro_gamer",
-    "displayName": "pro_gamer",
-    "passwordHash": "5e27eac389081cca5e7d188d7ca24c58634b35d07f4c1cd81b6e9e571f18efba",
-    "salt": "9d9c1d3adf09fdf42b316b61edbbe042",
-    "avatar": "spark",
-    "totalScore": 0,
-    "matchesPlayed": 0,
-    "matchesWon": 0,
-    "roundsWon": 0,
-    "unoShouts": 0,
-    "createdAt": 1793969498025,
-    "lastActiveAt": 1793969501686
   }
 ]

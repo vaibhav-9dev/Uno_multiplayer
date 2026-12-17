@@ -8,6 +8,9 @@ const __dirname = path.dirname(__filename);
 const DATA_DIR = path.resolve(__dirname, '../data');
 const DATA_FILE = path.join(DATA_DIR, 'accounts.json');
 
+const SECRET_FILE = path.join(DATA_DIR, '.auth-secret');
+const TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
+
 export interface UserAccount {
   username: string;
   displayName: string;
@@ -27,11 +30,30 @@ export type SafeUser = Omit<UserAccount, 'passwordHash' | 'salt'>;
 
 class AccountStore {
   private accounts: Map<string, UserAccount> = new Map();
-  // Map token -> username
-  private authTokens: Map<string, { username: string; expiresAt: number }> = new Map();
+  private authSecret: string = '';
 
   constructor() {
     this.init();
+  }
+
+  private initSecret() {
+    if (process.env.AUTH_SECRET && process.env.AUTH_SECRET.length >= 16) {
+      this.authSecret = process.env.AUTH_SECRET;
+      return;
+    }
+    try {
+      if (fs.existsSync(SECRET_FILE)) {
+        const stored = fs.readFileSync(SECRET_FILE, 'utf-8').trim();
+        if (stored.length >= 32) {
+          this.authSecret = stored;
+          return;
+        }
+      }
+      this.authSecret = crypto.randomBytes(32).toString('hex');
+      fs.writeFileSync(SECRET_FILE, this.authSecret, { encoding: 'utf-8', mode: 0o600 });
+    } catch {
+      this.authSecret = crypto.randomBytes(32).toString('hex');
+    }
   }
 
   private init() {
@@ -39,6 +61,7 @@ class AccountStore {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
+      this.initSecret();
 
       if (fs.existsSync(DATA_FILE)) {
         const raw = fs.readFileSync(DATA_FILE, 'utf-8');
@@ -47,7 +70,7 @@ class AccountStore {
           this.accounts.set(acc.username.toLowerCase(), acc);
         }
       } else {
-        // Seed some initial demo players so leaderboard is engaging immediately
+        // Seed initial ranked profiles so leaderboard is ready on fresh deploys
         const seedUsers: SafeUser[] = [
           {
             username: 'ace_player',
@@ -89,7 +112,7 @@ class AccountStore {
 
         for (const s of seedUsers) {
           const salt = crypto.randomBytes(16).toString('hex');
-          const hash = this.hashPassword('uno123', salt);
+          const hash = this.hashPassword(crypto.randomBytes(16).toString('hex'), salt);
           this.accounts.set(s.username.toLowerCase(), {
             ...s,
             salt,
@@ -121,11 +144,59 @@ class AccountStore {
     return crypto.scryptSync(password, salt, 32).toString('hex');
   }
 
+  private verifyPassword(password: string, salt: string, storedHash: string): boolean {
+    const computed = Buffer.from(this.hashPassword(password, salt), 'hex');
+    const expected = Buffer.from(storedHash, 'hex');
+    if (computed.length !== expected.length) return false;
+    return crypto.timingSafeEqual(computed, expected);
+  }
+
+  private createToken(username: string): string {
+    const payload = Buffer.from(
+      JSON.stringify({ u: username, exp: Date.now() + TOKEN_TTL_MS }),
+      'utf-8'
+    ).toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', this.authSecret)
+      .update(payload)
+      .digest('base64url');
+    return `${payload}.${sig}`;
+  }
+
+  private verifyToken(token: string): string | null {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [payload, sig] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', this.authSecret)
+      .update(payload)
+      .digest('base64url');
+
+    const sigBuf = Buffer.from(sig);
+    const expectedBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
+
+    try {
+      const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8'));
+      if (!parsed?.u || !parsed?.exp || Date.now() > parsed.exp) {
+        return null;
+      }
+      return String(parsed.u);
+    } catch {
+      return null;
+    }
+  }
+
   public register(
     usernameInput: string,
     password: string,
     avatar: string = 'fox'
   ): { success: boolean; token?: string; user?: SafeUser; message?: string } {
+    if (typeof usernameInput !== 'string' || typeof password !== 'string') {
+      return { success: false, message: 'Invalid username or password format.' };
+    }
     const rawName = usernameInput.trim();
     if (!rawName || rawName.length < 2 || rawName.length > 20) {
       return { success: false, message: 'Username must be between 2 and 20 characters.' };
@@ -133,8 +204,8 @@ class AccountStore {
     if (!/^[a-zA-Z0-9_-]+$/.test(rawName)) {
       return { success: false, message: 'Username can only contain letters, numbers, hyphens, and underscores.' };
     }
-    if (!password || password.length < 4) {
-      return { success: false, message: 'Password must be at least 4 characters long.' };
+    if (!password || password.length < 4 || password.length > 128) {
+      return { success: false, message: 'Password must be between 4 and 128 characters long.' };
     }
 
     const key = rawName.toLowerCase();
@@ -151,7 +222,7 @@ class AccountStore {
       displayName: rawName,
       passwordHash: hash,
       salt,
-      avatar: avatar || 'fox',
+      avatar: typeof avatar === 'string' && avatar ? avatar.slice(0, 16) : 'fox',
       totalScore: 0,
       matchesPlayed: 0,
       matchesWon: 0,
@@ -164,15 +235,9 @@ class AccountStore {
     this.accounts.set(key, newAccount);
     this.save();
 
-    const token = crypto.randomBytes(24).toString('hex');
-    this.authTokens.set(token, {
-      username: key,
-      expiresAt: Date.now() + 1000 * 60 * 60 * 24 * 30, // 30 days
-    });
-
     return {
       success: true,
-      token,
+      token: this.createToken(key),
       user: this.toSafeUser(newAccount),
     };
   }
@@ -181,47 +246,36 @@ class AccountStore {
     usernameInput: string,
     password: string
   ): { success: boolean; token?: string; user?: SafeUser; message?: string } {
+    if (typeof usernameInput !== 'string' || typeof password !== 'string') {
+      return { success: false, message: 'Invalid username or password.' };
+    }
     const key = usernameInput.trim().toLowerCase();
     const account = this.accounts.get(key);
 
-    if (!account) {
-      return { success: false, message: 'Invalid username or password.' };
-    }
-
-    const hash = this.hashPassword(password, account.salt);
-    if (hash !== account.passwordHash) {
+    if (!account || !this.verifyPassword(password, account.salt, account.passwordHash)) {
       return { success: false, message: 'Invalid username or password.' };
     }
 
     account.lastActiveAt = Date.now();
     this.save();
 
-    const token = crypto.randomBytes(24).toString('hex');
-    this.authTokens.set(token, {
-      username: key,
-      expiresAt: Date.now() + 1000 * 60 * 60 * 24 * 30,
-    });
-
     return {
       success: true,
-      token,
+      token: this.createToken(key),
       user: this.toSafeUser(account),
     };
   }
 
   public getUserByToken(token: string): SafeUser | null {
     if (!token) return null;
-    const session = this.authTokens.get(token);
-    if (!session) return null;
-    if (Date.now() > session.expiresAt) {
-      this.authTokens.delete(token);
-      return null;
-    }
-    const acc = this.accounts.get(session.username);
+    const username = this.verifyToken(token);
+    if (!username) return null;
+    const acc = this.accounts.get(username);
     return acc ? this.toSafeUser(acc) : null;
   }
 
   public getUserByUsername(username: string): SafeUser | null {
+    if (typeof username !== 'string') return null;
     const acc = this.accounts.get(username.trim().toLowerCase());
     return acc ? this.toSafeUser(acc) : null;
   }

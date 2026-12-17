@@ -1,5 +1,5 @@
 import { UserAccountProfile } from '../types/uno.ts';
-import { socketClient } from './socket.ts';
+import { socketClient, BACKEND_URL } from './socket.ts';
 
 const TOKEN_KEY = 'uno_auth_token';
 const USER_KEY = 'uno_auth_user';
@@ -84,7 +84,7 @@ class AuthService {
     avatar: string = 'fox'
   ): Promise<{ success: boolean; user?: UserAccountProfile; message?: string }> {
     try {
-      const res = await fetch('/api/auth/register', {
+      const res = await fetch(`${BACKEND_URL}/api/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password, avatar }),
@@ -107,7 +107,7 @@ class AuthService {
     password: string
   ): Promise<{ success: boolean; user?: UserAccountProfile; message?: string }> {
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await fetch(`${BACKEND_URL}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
@@ -128,7 +128,7 @@ class AuthService {
   public async fetchCurrentUser(): Promise<UserAccountProfile | null> {
     if (!this.token) return null;
     try {
-      const res = await fetch('/api/auth/me', {
+      const res = await fetch(`${BACKEND_URL}/api/auth/me`, {
         headers: { Authorization: `Bearer ${this.token}` },
       });
       if (res.ok) {
@@ -150,7 +150,7 @@ class AuthService {
   public async updateProfile(data: { avatar?: string; displayName?: string }): Promise<boolean> {
     if (!this.token) return false;
     try {
-      const res = await fetch('/api/auth/profile', {
+      const res = await fetch(`${BACKEND_URL}/api/auth/profile`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -177,7 +177,7 @@ class AuthService {
 
   public async getLeaderboard(): Promise<UserAccountProfile[]> {
     try {
-      const res = await fetch('/api/leaderboard');
+      const res = await fetch(`${BACKEND_URL}/api/leaderboard`);
       if (res.ok) {
         const data = await res.json();
         return data.leaderboard || [];

@@ -243,13 +243,21 @@ export class UnoRoom {
   public startRound(): boolean {
     if (this.players.length < 2) return false;
 
+    const isFreshMatch = this.status === 'waiting' || this.status === 'game_over';
+
     // Reset round states
     this.status = 'in_progress';
     this.roundWinner = null;
+    if (isFreshMatch) {
+      this.gameWinner = null;
+    }
     this.activeChallenge = null;
     this.pendingDrawnCard = null;
     this.unoVulnerablePlayerId = null;
     this.turnDirection = 1;
+    this.isPaused = false;
+    this.pausedBy = null;
+    this.turnStartedAt = Date.now();
 
     // Build and shuffle 108 cards
     const deck = shuffleCards(createUnoDeck());
@@ -262,6 +270,10 @@ export class UnoRoom {
       player.cardCount = player.hand.length;
       player.calledUno = false;
       player.score = 0;
+      if (isFreshMatch) {
+        player.totalScore = 0;
+        player.roundWins = 0;
+      }
     }
 
     // Flip starting card from draw pile
